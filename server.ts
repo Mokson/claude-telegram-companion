@@ -44,6 +44,7 @@ import {
 } from './markdown.ts'
 import { parseRelayCommand, runRelay, type RelayIO, type RelayResult, type RelaySpec } from './relay.ts'
 import { instructions, TOOLS } from './surface.ts'
+import { probeChannelSession } from './channel.ts'
 import { routeOf, findTopic, planClaim, slotSuffix, topicName, type TopicEntry, type TopicRegistry, type TopicRoute } from './topics.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR
@@ -831,26 +832,9 @@ function ownerAlive(t: TopicEntry): boolean {
 let MY_START_CACHE: string | undefined
 const myStart = () => (MY_START_CACHE ??= processStart(process.pid))
 
-// Sessions without the channel loaded (plain `claude`, IDE and app sessions)
-// spawn this server too but never see inbound messages, so they get no
-// topic. The channel is loaded with --channels or
-// --dangerously-load-development-channels naming this plugin on the claude
-// command line; find it in our process ancestry. undefined: couldn't tell
-// (no `ps`, a broken or overlong chain); then the model gets the full channel
-// instructions, but no topic. false only once the walk reached init.
-function probeChannelSession(): boolean | undefined {
-  try {
-    let pid = process.ppid
-    for (let i = 0; i < 20; i++) {
-      if (pid === 1) return false
-      if (!(pid > 1)) return undefined
-      const args = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 1000 })
-      if (/--(?:dangerously-load-development-)?channels\b/.test(args) && args.includes('claude-telegram-companion')) return true
-      pid = parseInt(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 1000 }).trim(), 10)
-    }
-  } catch {}
-  return undefined
-}
+// gate.ts keeps this server out of sessions without the channel loaded unless
+// TELEGRAM_CHANNEL_ONLY=0; those still get no topic. If the probe can't tell,
+// the model gets the full channel instructions, but no topic.
 const CHANNEL_PROBE = probeChannelSession()
 const CHANNEL_SESSION = CHANNEL_PROBE === true
 
