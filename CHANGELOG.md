@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.2.0
+
+### Changed
+
+- **Channel sessions only**: the MCP server starts only when the claude process loads this plugin with `--channels` or `--dangerously-load-development-channels`. Every other session (seats, `claude -p`, IDE and app sessions) used to start a follower server, about 55 MB and a Bot API client each; `gate.ts` now stops the start script there before `bun install`. Those sessions list the server as failed in `/mcp`. If the process ancestry can't be read, the server starts as before. `TELEGRAM_CHANNEL_ONLY=0` restores the old behaviour. The ancestry probe moved to `channel.ts`.
+
 ## v3.1.0
 
 ### Changed

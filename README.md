@@ -8,6 +8,7 @@ Standalone Telegram channel for [Claude Code](https://claude.com/code). Self-hos
 
 - Self-hosted MCP server (no dependency on `telegram@claude-plugins-official`)
 - Pairing-based access control with allowlists, group, and channel policies
+- Starts only in sessions that load it as a channel (`--channels` or `--dangerously-load-development-channels` naming this plugin); seats, `claude -p`, IDE and app sessions spawn no server. `TELEGRAM_CHANNEL_ONLY=0` starts it everywhere, with outbound tools outside the channel session
 - Atomic poll lock with follower mode for multi-session setups
 - Persistent inbound queue with replay on restart
 - Lean MCP surface: about 1.1K tokens of instructions and tool schemas in a channel session, about 750 in sessions without the channel (budget held by `surface.test.ts`)
