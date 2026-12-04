@@ -8,7 +8,16 @@
     "start": "bun gate.ts && bun install --no-summary 1>&2 && bun server.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "grammy": "^1.44.0"
+  },
+  "overrides": {
+    "@hono/node-server": "2.1.6",
+    "body-parser": "2.4.0",
+    "cross-spawn": "7.1.0",
+    "fast-uri": "3.1.9",
+    "hono": "4.13.16",
+    "ip-address": "10.7.4",
+    "qs": "6.16.1"
   }
 }
