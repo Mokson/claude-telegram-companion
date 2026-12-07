@@ -21,7 +21,7 @@ import type { ReactionTypeEmoji } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { AsyncLocalStorage } from 'async_hooks'
 import { execFileSync, spawn } from 'child_process'
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync, openSync, closeSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, rmdirSync, statSync, renameSync, realpathSync, chmodSync, openSync, closeSync } from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, extname, basename, sep } from 'path'
 
@@ -979,7 +979,8 @@ async function drainOrphanedInboxes(): Promise<void> {
         }
         rmSync(full, { force: true })
       }
-      try { rmSync(dir) } catch {}
+      // rmdirSync removes the folder only once it is empty (a .bad file stays).
+      try { rmdirSync(dir) } catch {}
     }
   } finally {
     orphanDrainInFlight = false
