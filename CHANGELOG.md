@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.5.1
+
+### Fixed
+
+- An emptied topic inbox folder is now removed after its queued messages reach the main chat. `rmSync` without `recursive` fails on a folder, so the empty folder stayed and was scanned again on each start.
+
 ## v3.5.0
 
 ### Fixed
