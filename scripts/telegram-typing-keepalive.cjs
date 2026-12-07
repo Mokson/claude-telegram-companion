@@ -14,6 +14,9 @@
 //       sendMessageDraft (private chats only, 30s TTL); tool history is
 //       persisted as a separate message right before the reply.
 //     "edit" (legacy value) is treated as "message".
+//   progress.draftSummary: bool (default: true) - draft mode only. false skips
+//     the tool-history message before the reply, so a turn notifies once (the
+//     reply). A user Stop still posts its "Stopped" summary.
 //
 // Modes (argv[2]):
 //   pre       - record in-flight tool label; establish context; begin
@@ -81,6 +84,16 @@ function streamMode() {
 }
 function useDraftFor(chatId) {
   return streamMode() === 'draft' && Number(chatId) > 0;
+}
+
+// Draft mode posts the tool history as its own message before the reply. Even
+// silent, it shows a banner; false leaves the reply as the turn's only message.
+function draftSummaryEnabled() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    if (raw.progress && raw.progress.draftSummary === false) return false;
+  } catch {}
+  return true;
 }
 
 // Begin showing progress. Message mode sends one silent persistent message
@@ -452,7 +465,7 @@ function handlePreToolUse(toolName, toolInput, sessionId, transcriptPath) {
         // Draft mode only: drafts auto-clear when the real reply arrives, so
         // the history must be persisted BEFORE reply executes. Message-mode
         // progress already persists; it is finalized in PostToolUse.
-        if (ctx.progress_msg_id === 'draft') {
+        if (ctx.progress_msg_id === 'draft' && draftSummaryEnabled()) {
           const entries = readProgressLog();
           if (entries.length > 0) {
             const elapsed = now() - (ctx.started_at || ctx.timestamp || now());
