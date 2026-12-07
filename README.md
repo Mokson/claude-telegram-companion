@@ -98,9 +98,11 @@ Set these under `"progress"` in `command-config.json`. [config/command-config.ex
 | --- | --- | --- |
 | `statusUpdates` | `true` | `false` turns off the live tool-call display. |
 | `streamMode` | `"message"` | `"message"` edits one progress message in place, and the summary stays in the chat. `"draft"` streams the progress as a Telegram draft, which disappears when the reply arrives. Drafts work in private chats only, and groups always use `"message"`. |
-| `draftSummary` | `true` | Draft mode only. `false` skips the summary message that is posted before the reply. |
+| `draftSummary` | `true` | Draft mode only. The reply carries the tool history as a collapsed quote at its end. `false` drops the history. |
 
-A new message always shows a notification. The progress message is sent with `disable_notification`, which only mutes the sound and vibration. To get one notification per turn, from the reply only, set `"streamMode": "draft"` and `"draftSummary": false`. A draft never notifies.
+A new message always shows a notification. The progress message is sent with `disable_notification`, which only mutes the sound and vibration.
+
+To get one notification per turn and keep the tool history, set `"streamMode": "draft"`. A draft never notifies, and the history rides inside the reply. A reply in MarkdownV2 format, or a reply that fails, gets the history as a separate silent message.
 
 ### Command menu
 

@@ -1072,9 +1072,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const files = (args.files as string[] | undefined) ?? []
         const rawButtons = args.buttons as Array<{ text: unknown; data: unknown; style?: unknown; icon_custom_emoji_id?: unknown }> | undefined
         const format = (args.format as string | undefined) ?? 'markdown'
-        const rawText = args.text as string
-
         assertAllowedChat(chat_id)
+        const history = takeReplySummary(chat_id, message_thread_id, format)
+        const rawText = history ? `${args.text as string}\n\n${history}` : args.text as string
 
         for (const f of files) {
           assertSendable(f)
@@ -1515,6 +1515,25 @@ bot.command('status', async ctx => {
 // see slotSuffix() in topics.ts and useSlot() in scripts/telegram-shared.cjs.
 const activeFile = (chat?: string, thread?: number) => join(tmpdir(), `telegram-active${slotSuffix(chat, thread)}.json`)
 const daemonPidFile = (chat?: string, thread?: number) => join(tmpdir(), `telegram-typing-pid${slotSuffix(chat, thread)}`)
+// Draft-mode tool history the reply hook hands over (P.SUMMARY_FILE in
+// scripts/telegram-shared.cjs). The reply appends it, so a turn makes one
+// message and one notification; the hook posts it alone if it is left here.
+const summaryFile = (chat?: string, thread?: number) => join(tmpdir(), `telegram-summary${slotSuffix(chat, thread)}.json`)
+
+// Take the handed-over history for a reply in this format: `>!` quote for
+// markdown, plain lines for text. MarkdownV2 written by Claude leaves it for
+// the hook. A file older than 2 minutes belongs to an earlier turn.
+function takeReplySummary(chat: string, thread: number | undefined, format: string): string | undefined {
+  if (format !== 'markdown' && format !== 'text') return undefined
+  const file = summaryFile(chat, thread)
+  let s: { at?: number; markdown?: string; text?: string }
+  try { s = JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
+  if (!(Math.floor(Date.now() / 1000) - (s.at ?? 0) < 120)) return undefined
+  const out = format === 'markdown' ? s.markdown : s.text
+  if (!out) return undefined
+  try { rmSync(file) } catch { return undefined }
+  return out
+}
 const KEEPALIVE_SCRIPT = join(import.meta.dir, 'scripts', 'telegram-typing-keepalive.cjs')
 
 // Write the active file so PostToolUse hooks auto-start progress tracking for
