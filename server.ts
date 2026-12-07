@@ -45,7 +45,7 @@ import {
 import { parseRelayCommand, runRelay, type RelayIO, type RelayResult, type RelaySpec } from './relay.ts'
 import { instructions, TOOLS } from './surface.ts'
 import { probeChannelSession } from './channel.ts'
-import { routeOf, findTopic, planClaim, slotSuffix, topicName, type TopicEntry, type TopicRegistry, type TopicRoute } from './topics.ts'
+import { routeOf, findTopic, planClaim, toMainChat, slotSuffix, topicName, type TopicEntry, type TopicRegistry, type TopicRoute } from './topics.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR
   ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'channels', 'telegram')
@@ -170,6 +170,21 @@ if (HEARTBEAT_PATH) {
   })
 }
 
+// A topic the user deleted, or topic mode switched off for the bot, fails
+// every send naming its thread with a 400. Such a send goes to the main chat
+// instead, and onThreadGone() updates the topic state. sendChatAction is left
+// alone: claimTopic() probes a topic with it.
+const THREAD_GONE_RE = /thread not found|TOPIC_(?:CLOSED|DELETED)/i
+bot.api.config.use(async (prev, method, payload, signal) => {
+  const result = await prev(method, payload, signal)
+  if (result.ok || method === 'sendChatAction') return result
+  const p = payload as Record<string, unknown> | undefined
+  if (p?.message_thread_id == null || !THREAD_GONE_RE.test(result.description ?? '')) return result
+  onThreadGone(String(p.chat_id), Number(p.message_thread_id))
+  const { message_thread_id: _gone, ...rest } = p
+  return prev(method, rest as typeof payload, signal)
+})
+
 type PendingEntry = {
   senderId: string
   chatId: string
@@ -286,6 +301,11 @@ async function trySendRichMessage(chatId: string | number, markdown: string, opt
     })
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}) as any)
+      if (opts?.message_thread_id != null && THREAD_GONE_RE.test(data?.description ?? '')) {
+        onThreadGone(String(chatId), opts.message_thread_id)
+        const { message_thread_id: _gone, ...rest } = opts
+        return trySendRichMessage(chatId, markdown, rest, media)
+      }
       if (resp.status === 404 || (resp.status === 400 && /method.*not found|unknown method/i.test(data?.description ?? ''))) {
         richMessageAvailable = false
         process.stderr.write('telegram channel: sendRichMessage not available, latching to MarkdownV2\n')
@@ -842,9 +862,13 @@ function topicInbox(route: TopicRoute): string {
   return join(TOPIC_INBOX_DIR, `${route.chat_id}_${route.thread_id}`)
 }
 
-// Claim (or create) this session's topic in every allowlisted DM.
+// Claim (or create) this session's topic in every allowlisted DM. With topics
+// off, the leader delivers what is still queued for topics to the main chat.
 async function setupSessionTopics(hasTopics: boolean): Promise<void> {
-  if (!hasTopics || process.env.TELEGRAM_SESSION_TOPICS === '0') return
+  if (!hasTopics || process.env.TELEGRAM_SESSION_TOPICS === '0') {
+    setTimeout(() => { void drainOrphanedInboxes() }, 5000)
+    return
+  }
   topicsEnabled = true
   if (STATIC || !CHANNEL_SESSION) return
   // Same settle delay as the startup replay: the channel handler may not be
@@ -899,6 +923,67 @@ async function claimTopic(chat_id: string): Promise<number> {
       reg.topics = reg.topics.filter(t => t !== plan.entry)
     }
   })
+}
+
+// A send into a topic failed because the topic is gone. Replies stop going
+// back to it. If getMe shows topic mode is off (checked at most once a
+// minute), the whole topic machinery stops for this session.
+let topicsCheckAt = 0
+function onThreadGone(chat: string, thread: number): void {
+  process.stderr.write(`telegram channel: topic ${chat}#${thread} is gone, sent to the main chat\n`)
+  if (lastThreadByChat.get(chat) === thread) lastThreadByChat.set(chat, null)
+  if (!topicsEnabled || Date.now() - topicsCheckAt < 60_000) return
+  topicsCheckAt = Date.now()
+  void bot.api.getMe().then(me => {
+    if (hasTopicsEnabled(me)) return
+    topicsEnabled = false
+    ownTopics.clear()
+    lastThreadByChat.clear()
+    process.stderr.write('telegram channel: topic mode is off for the bot, per-session topics stopped\n')
+    void drainOrphanedInboxes()
+  }).catch(() => {})
+}
+
+// Leader only, with topics off: updates still queued in topic inboxes are
+// rewritten for the main chat and run through the handlers, so messages sent
+// to a topic before topic mode went off still reach Claude.
+let orphanDrainInFlight = false
+async function drainOrphanedInboxes(): Promise<void> {
+  if (topicsEnabled || !isPollingLeader || orphanDrainInFlight || !bot.isInited()) return
+  orphanDrainInFlight = true
+  try {
+    let dirs: string[]
+    try { dirs = readdirSync(TOPIC_INBOX_DIR) } catch { return }
+    for (const d of dirs) {
+      const dir = join(TOPIC_INBOX_DIR, d)
+      let files: string[]
+      try { files = readdirSync(dir).filter(f => f.endsWith('.json')).sort() } catch { continue }
+      for (const name of files) {
+        const full = join(dir, name)
+        let update: Parameters<typeof bot.handleUpdate>[0] | undefined
+        try { update = toMainChat(JSON.parse(readFileSync(full, 'utf8'))) } catch {
+          try { renameSync(full, `${full}.bad`) } catch {}
+          continue
+        }
+        if (update) {
+          const deliveries: Promise<unknown>[] = []
+          try {
+            await routedScope.run(deliveries, () => bot.handleUpdate(update!))
+            const results = await Promise.allSettled(deliveries)
+            if (results.some(r => r.status === 'rejected')) throw new Error('channel notification failed')
+          } catch (err) {
+            process.stderr.write(`telegram channel: queued topic update ${name} failed, will retry: ${err}\n`)
+            setTimeout(() => { void drainOrphanedInboxes() }, 60_000).unref()
+            return
+          }
+        }
+        rmSync(full, { force: true })
+      }
+      try { rmSync(dir) } catch {}
+    }
+  } finally {
+    orphanDrainInFlight = false
+  }
 }
 
 // On exit, hand the topics back: the leader then queues their messages and

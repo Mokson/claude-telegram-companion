@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process'
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { routeOf, planClaim, findTopic, slotSuffix, type TopicRegistry } from './topics.ts'
+import { routeOf, planClaim, findTopic, slotSuffix, toMainChat, type TopicRegistry } from './topics.ts'
 
 describe('routeOf', () => {
   const dm = { id: 7, type: 'private' }
@@ -16,6 +16,21 @@ describe('routeOf', () => {
     expect(routeOf({ message: { chat: dm } })).toBeUndefined()
     expect(routeOf({ message: { chat: { id: -100, type: 'supergroup' }, message_thread_id: 3 } })).toBeUndefined()
     expect(routeOf({ message_reaction: { chat: dm } })).toBeUndefined()
+  })
+})
+
+describe('toMainChat', () => {
+  const chat = { id: 42, type: 'private' }
+  test('a queued topic message and button tap lose the topic', () => {
+    const msg = toMainChat({ update_id: 1, message: { chat, message_thread_id: 7, is_topic_message: true, text: 'hi' } })
+    expect(msg).toEqual({ update_id: 1, message: { chat, text: 'hi' } })
+    expect(routeOf(msg!)).toBeUndefined()
+    const tap = toMainChat({ update_id: 2, callback_query: { id: 'q', data: 'usr:x', message: { chat, message_thread_id: 7 } } })
+    expect(routeOf(tap!)).toBeUndefined()
+    expect((tap!.callback_query as { data: string }).data).toBe('usr:x')
+  })
+  test('a stale draft Stop is dropped', () => {
+    expect(toMainChat({ update_id: 3, stopped_message_generation: { chat, message_thread_id: 7, draft_id: 1 } })).toBeUndefined()
   })
 })
 

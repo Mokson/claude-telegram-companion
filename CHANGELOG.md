@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.5.0
+
+### Fixed
+
+- **Topic mode turned off, or a topic deleted**: a send into a topic Telegram no longer knows (`message thread not found`, `TOPIC_CLOSED`, `TOPIC_DELETED`) is sent again to the main chat, for both `sendRichMessage` and every `bot.api` call. Replies stop going back to that topic. If `getMe` then reports topic mode off (checked at most once a minute), the session stops its topic routing. Before, every reply of a session whose topic was gone failed.
+- **Messages stranded in topic inboxes**: when topic mode is off, the polling leader delivers the updates still queued in `topic-inbox/` to Claude as main-chat messages, at startup or when it detects the change. Stale draft Stop presses are dropped.
+
 ## v3.4.0
 
 ### Changed
