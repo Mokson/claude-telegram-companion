@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.0
+
+### Added
+
+- **`progress.draftSummary`** (draft mode, default `true`): `false` skips the collapsed tool-history message posted before the reply. Drafts never notify, so the reply becomes the turn's only notification. Telegram's `disable_notification` only mutes sound: a silent progress message still shows a banner. A user Stop still posts its summary.
+
 ## v3.2.0
 
 ### Changed
