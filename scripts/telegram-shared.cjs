@@ -190,9 +190,27 @@ function formatProgressFinalText(entries, elapsedSec) {
   return [finalHead(entries, elapsedSec, false), ...finalLines(entries, s => s)].join('\n');
 }
 
+// Diagnostics: one JSON line per event in STATE_DIR/debug.log, so a dropped
+// progress step or a refused draft leaves a trace (every other failure path
+// here is silent). Rotates to debug.log.1 past 2 MB. TELEGRAM_DEBUG_LOG=0
+// turns it off. Never pass the token or message text in fields.
+const DEBUG_FILE = path.join(STATE_DIR, 'debug.log');
+const DEBUG_MAX_BYTES = 2 * 1024 * 1024;
+function debugLog(event, fields) {
+  if (process.env.TELEGRAM_DEBUG_LOG === '0') return;
+  try {
+    try {
+      if (fs.statSync(DEBUG_FILE).size > DEBUG_MAX_BYTES) fs.renameSync(DEBUG_FILE, DEBUG_FILE + '.1');
+    } catch {}
+    fs.appendFileSync(DEBUG_FILE, JSON.stringify({
+      t: new Date().toISOString(), pid: process.pid, event, ...fields,
+    }) + '\n');
+  } catch {}
+}
+
 module.exports = {
   P, useSlot, slotFor, SLOT_RE, listActiveSlots, STATE_DIR, STOP_MARKUP,
-  readToken, escapeHtml,
+  readToken, escapeHtml, debugLog,
   readProgressLog, writeProgressLog, readCurrentTool,
   formatProgress, formatProgressMarkdown, formatProgressFinalHtml,
   formatProgressFinalMarkdown, formatProgressFinalText,
