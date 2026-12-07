@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.4.0
+
+### Changed
+
+- **Tool history inside the reply** (draft mode): the collapsed `Ran N steps · 42s` history is appended to the reply as an expandable quote, in place of a separate message before it. A turn now makes one message and one notification, and the history stays in the chat. The reply hook hands the history to the server through `telegram-summary<slot>.json` in the temp folder. If the reply doesn't take it (format `markdownv2`, or a failed reply), the hook posts it as a separate silent message, as before. `progress.draftSummary: false` still drops the history.
+
 ## v3.3.0
 
 ### Added

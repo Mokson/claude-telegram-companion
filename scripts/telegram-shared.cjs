@@ -21,6 +21,9 @@ function useSlot(slot) {
   P.STOP_FILE = path.join(tmpDir, `telegram-typing-stop${s}`);
   P.CURRENT_TOOL_FILE = path.join(tmpDir, `telegram-current-tool${s}.txt`);
   P.ACTIVE_FILE = path.join(tmpDir, `telegram-active${s}.json`);
+  // Draft-mode history handed to server.ts, which appends it to the reply.
+  // Keep in sync with summaryFile() in server.ts.
+  P.SUMMARY_FILE = path.join(tmpDir, `telegram-summary${s}.json`);
   return P;
 }
 useSlot('');
@@ -153,15 +156,38 @@ function formatProgressMarkdown(entries, currentTool) {
 // Final collapsed history: an expandable blockquote so the tool-call history
 // persists in chat without dominating it. `stopped` marks a turn the user
 // interrupted with the Stop button.
-function formatProgressFinalHtml(entries, elapsedSec, stopped = false) {
-  if (entries.length === 0) return null;
+function finalHead(entries, elapsedSec, stopped) {
   const steps = stepCount(entries);
   const dur = formatDuration(elapsedSec);
   const verb = stopped ? '⏹ Stopped after' : 'Ran';
-  const head = `${verb} ${steps} step${steps === 1 ? '' : 's'}${dur ? ` · ${dur}` : ''}`;
-  const lines = entries.slice(-MAX_FINAL_STEPS)
-    .map(e => `✓ ${escapeHtml((e.label || 'Working').slice(0, 80))}${countSuffix(e)}`);
-  return `<blockquote expandable>${head}\n${lines.join('\n')}</blockquote>`;
+  return `${verb} ${steps} step${steps === 1 ? '' : 's'}${dur ? ` · ${dur}` : ''}`;
+}
+function finalLines(entries, label) {
+  return entries.slice(-MAX_FINAL_STEPS)
+    .map(e => `✓ ${label((e.label || 'Working').slice(0, 80))}${countSuffix(e)}`);
+}
+
+function formatProgressFinalHtml(entries, elapsedSec, stopped = false) {
+  if (entries.length === 0) return null;
+  const lines = finalLines(entries, escapeHtml);
+  return `<blockquote expandable>${finalHead(entries, elapsedSec, stopped)}\n${lines.join('\n')}</blockquote>`;
+}
+
+// The same history as a `>!` expandable quote, for appending to a markdown
+// reply (server.ts renders it on both the rich and the MarkdownV2 path).
+// Characters that open emphasis, spoilers, code or links are swapped for
+// look-alikes, so a tool label renders as written.
+const MD_LOOKALIKE = { '*': '∗', '`': 'ˋ', '|': '│', '~': '∼', '=': '＝', '[': '［', ']': '］' };
+function mdLabel(s) { return s.replace(/[*`|~=\[\]]/g, c => MD_LOOKALIKE[c]); }
+function formatProgressFinalMarkdown(entries, elapsedSec) {
+  if (entries.length === 0) return null;
+  return [`>! ${finalHead(entries, elapsedSec, false)}`, ...finalLines(entries, mdLabel).map(l => `> ${l}`)].join('\n');
+}
+
+// Plain-text history, for a reply sent with format "text".
+function formatProgressFinalText(entries, elapsedSec) {
+  if (entries.length === 0) return null;
+  return [finalHead(entries, elapsedSec, false), ...finalLines(entries, s => s)].join('\n');
 }
 
 module.exports = {
@@ -169,4 +195,5 @@ module.exports = {
   readToken, escapeHtml,
   readProgressLog, writeProgressLog, readCurrentTool,
   formatProgress, formatProgressMarkdown, formatProgressFinalHtml,
+  formatProgressFinalMarkdown, formatProgressFinalText,
 };

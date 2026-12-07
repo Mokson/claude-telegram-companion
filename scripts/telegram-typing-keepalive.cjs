@@ -14,9 +14,11 @@
 //       sendMessageDraft (private chats only, 30s TTL); tool history is
 //       persisted as a separate message right before the reply.
 //     "edit" (legacy value) is treated as "message".
-//   progress.draftSummary: bool (default: true) - draft mode only. false skips
-//     the tool-history message before the reply, so a turn notifies once (the
-//     reply). A user Stop still posts its "Stopped" summary.
+//   progress.draftSummary: bool (default: true) - draft mode only. The tool
+//     history is appended to the reply as a collapsed quote, so a turn makes
+//     one message. If the reply can't carry it (MarkdownV2 format, a failed
+//     reply), it goes as a separate silent message. false drops the history.
+//     A user Stop still posts its "Stopped" summary.
 //
 // Modes (argv[2]):
 //   pre       - record in-flight tool label; establish context; begin
@@ -39,6 +41,7 @@ const {
   readToken, escapeHtml,
   readProgressLog, writeProgressLog, readCurrentTool,
   formatProgress, formatProgressMarkdown, formatProgressFinalHtml,
+  formatProgressFinalMarkdown, formatProgressFinalText,
 } = require('./telegram-shared.cjs');
 
 const MODE = process.argv[2] || 'post';
@@ -162,6 +165,17 @@ function finalizeAndCleanup(stopped = false, retried = false) {
   }
   const isDraft = ctx.progress_msg_id === 'draft';
   if (isDraft && !stopped) {
+    // The server appends the handed-over history to the reply and deletes the
+    // file. A file still here means the reply didn't carry it: post it alone.
+    let pending = null;
+    try { pending = JSON.parse(fs.readFileSync(P.SUMMARY_FILE, 'utf8')); } catch {}
+    try { fs.unlinkSync(P.SUMMARY_FILE); } catch {}
+    if (pending && pending.html) {
+      telegramPostSync('sendMessage', {
+        chat_id: ctx.chat_id, ...inThread(ctx), text: pending.html, parse_mode: 'HTML', disable_notification: true,
+      }, done);
+      return;
+    }
     done();
     return;
   }
@@ -463,23 +477,22 @@ function handlePreToolUse(toolName, toolInput, sessionId, transcriptPath) {
       if (ctx && ctx.progress_msg_id && ctx.session_id === sessionId) {
         killDaemon();
         // Draft mode only: drafts auto-clear when the real reply arrives, so
-        // the history must be persisted BEFORE reply executes. Message-mode
-        // progress already persists; it is finalized in PostToolUse.
+        // the history is handed to the server BEFORE reply executes, to ride
+        // inside the reply. PostToolUse posts it alone if the reply didn't
+        // take it. Message-mode progress already persists; it is finalized in
+        // PostToolUse.
         if (ctx.progress_msg_id === 'draft' && draftSummaryEnabled()) {
           const entries = readProgressLog();
           if (entries.length > 0) {
             const elapsed = now() - (ctx.started_at || ctx.timestamp || now());
-            const html = formatProgressFinalHtml(entries, elapsed);
-            if (html && getToken()) {
-              telegramPostSync('sendMessage', {
-                chat_id: ctx.chat_id,
-                ...inThread(ctx),
-                text: html,
-                parse_mode: 'HTML',
-                disable_notification: true,
-              }, () => { process.exit(0); });
-              return;
-            }
+            try {
+              fs.writeFileSync(P.SUMMARY_FILE, JSON.stringify({
+                at: now(),
+                markdown: formatProgressFinalMarkdown(entries, elapsed),
+                text: formatProgressFinalText(entries, elapsed),
+                html: formatProgressFinalHtml(entries, elapsed),
+              }));
+            } catch {}
           }
         }
       }
@@ -671,6 +684,7 @@ function cleanup() {
   try { fs.unlinkSync(P.ACTIVE_FILE); } catch {}
   try { fs.unlinkSync(P.LOG_FILE); } catch {}
   try { fs.unlinkSync(P.CURRENT_TOOL_FILE); } catch {}
+  try { fs.unlinkSync(P.SUMMARY_FILE); } catch {}
 }
 
 function looksLikeError(output) {
