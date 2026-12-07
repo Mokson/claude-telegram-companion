@@ -50,6 +50,23 @@ export function routeOf(update: Record<string, unknown>): TopicRoute | undefined
   return undefined
 }
 
+// An update queued for a topic, rewritten for the main chat: topic mode was
+// turned off, so the topic is gone and a reply into it would fail. Draft Stop
+// presses are stale by then and return undefined.
+export function toMainChat<T extends Record<string, unknown>>(update: T): T | undefined {
+  if (update.stopped_message_generation) return undefined
+  const strip = (m: unknown) => {
+    if (!m || typeof m !== 'object') return m
+    const { message_thread_id: _t, is_topic_message: _i, ...rest } = m as Record<string, unknown>
+    return rest
+  }
+  const out: Record<string, unknown> = { ...update }
+  if (update.message) out.message = strip(update.message)
+  const cb = update.callback_query as Record<string, unknown> | undefined
+  if (cb) out.callback_query = { ...cb, message: strip(cb.message) }
+  return out as T
+}
+
 export function findTopic(reg: TopicRegistry, route: TopicRoute): TopicEntry | undefined {
   return reg.topics.find(t => t.chat_id === route.chat_id && t.thread_id === route.thread_id)
 }

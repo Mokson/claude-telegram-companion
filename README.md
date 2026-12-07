@@ -65,6 +65,7 @@ The server starts only in a session that loads the plugin with `--channels` or `
 - Each channel session gets its own topic in your private chat with the bot. The topic takes the name of the project directory: `app`, then `app (2)` for a second session. This needs topic mode on for the bot in @BotFather.
 - A message in a topic reaches that session, and its progress, Stop button, and replies stay in the topic. Messages in the main chat go to the polling leader.
 - If the session of a topic is gone, the topic gets a "session isn't running" notice. The message waits for the next session on that project.
+- If you turn topic mode off in @BotFather, or delete a topic, replies meant for the topic go to the main chat. When the bot next starts with topic mode off, messages still queued for topics reach Claude in the main chat.
 - One session polls Telegram at a time, with an atomic poll lock. Other sessions run as followers.
 - Inbound messages are queued on disk, and the server replays them after a restart.
 - The MCP instructions and tool schemas take about 1.1K tokens in a channel session and about 750 tokens elsewhere. `surface.test.ts` holds this budget.
