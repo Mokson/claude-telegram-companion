@@ -38,7 +38,7 @@ const https = require('https');
 const { spawn, execFileSync } = require('child_process');
 const {
   P, useSlot, slotFor, SLOT_RE, listActiveSlots, STATE_DIR, STOP_MARKUP,
-  readToken, escapeHtml,
+  readToken, escapeHtml, debugLog,
   readProgressLog, writeProgressLog, readCurrentTool,
   formatProgress, formatProgressMarkdown, formatProgressFinalHtml,
   formatProgressFinalMarkdown, formatProgressFinalText,
@@ -245,6 +245,26 @@ function getToken() {
   return _token;
 }
 
+// Diagnostics: a "hook-start" line without a matching "hook-exit" means the
+// hook hung and Claude Code killed it at its timeout. The exit line records
+// the slot's context as the hook left it, so a skipped step shows why.
+const HOOK_STARTED = Date.now();
+const hookInfo = { mode: MODE };
+debugLog('hook-start', { mode: MODE });
+process.on('exit', (code) => {
+  let ctx = null;
+  try { ctx = readActive(); } catch {}
+  debugLog('hook-exit', {
+    ...hookInfo, code, ms: Date.now() - HOOK_STARTED, slot: P.slot,
+    ctx: ctx ? {
+      message_id: ctx.message_id,
+      owner: ctx.session_id ? String(ctx.session_id).slice(0, 8) : null,
+      progress: ctx.progress_msg_id || null,
+      age: ctx.timestamp ? now() - ctx.timestamp : null,
+    } : null,
+  });
+});
+
 // The interrupt spawner (server.ts) names the slot; hooks find theirs.
 if (MODE === 'interrupt') {
   const slot = process.argv[3] || '';
@@ -294,6 +314,8 @@ function readHookInput() {
       const toolInput = data.tool_input || {};
       const sessionId = data.session_id || '';
       const transcriptPath = data.transcript_path || '';
+      hookInfo.tool = toolName;
+      hookInfo.session = sessionId.slice(0, 8);
       selectSlot(data);
 
       if (MODE === 'pre') {
@@ -305,7 +327,8 @@ function readHookInput() {
       } else {
         handlePostToolUse(data, toolName, toolInput);
       }
-    } catch {
+    } catch (e) {
+      hookInfo.error = String(e && e.message || e).slice(0, 200);
       process.exit(0);
     }
   });

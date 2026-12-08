@@ -20,7 +20,7 @@ const https = require('https');
 const fs = require('fs');
 const {
   P, useSlot, SLOT_RE, STOP_MARKUP,
-  readToken, readProgressLog, readCurrentTool,
+  readToken, readProgressLog, readCurrentTool, debugLog,
   formatProgress, formatProgressMarkdown,
 } = require('./telegram-shared.cjs');
 
@@ -49,6 +49,8 @@ const token = readToken();
 if (!token) process.exit(1);
 
 fs.writeFileSync(P.PID_FILE, String(process.pid));
+debugLog('daemon-start', { mode: messageArg, slot: P.slot });
+process.on('exit', (code) => debugLog('daemon-exit', { code, slot: P.slot, draftMode, richDraftAvailable }));
 
 // Long enough to cover extended autonomous tasks; turn teardown normally
 // stops the daemon much earlier via STOP_FILE or active-file removal.
@@ -191,9 +193,12 @@ function telegramPost(method, body) {
       'Content-Length': Buffer.byteLength(postData),
     },
     timeout: 3000,
-  }, (res) => { res.resume(); });
-  req.on('error', () => {});
-  req.on('timeout', () => req.destroy());
+  }, (res) => {
+    if (res.statusCode !== 200) debugLog('api-fail', { method, status: res.statusCode });
+    res.resume();
+  });
+  req.on('error', (e) => debugLog('api-error', { method, error: e.code || e.message }));
+  req.on('timeout', () => { debugLog('api-timeout', { method }); req.destroy(); });
   req.write(postData);
   req.end();
 }
@@ -217,12 +222,13 @@ function telegramPostResult(method, body, cb) {
     res.on('end', () => {
       try {
         const parsed = JSON.parse(data);
+        if (parsed.ok !== true) debugLog('api-fail', { method, code: parsed.error_code, description: parsed.description });
         cb(parsed.ok === true, (parsed.result && parsed.result.message_id) || null, parsed.description || '');
-      } catch { cb(false, null, ''); }
+      } catch { debugLog('api-fail', { method, status: res.statusCode, unparsable: true }); cb(false, null, ''); }
     });
   });
-  req.on('error', () => cb(false, null, ''));
-  req.on('timeout', () => { req.destroy(); cb(false, null, ''); });
+  req.on('error', (e) => { debugLog('api-error', { method, error: e.code || e.message }); cb(false, null, ''); });
+  req.on('timeout', () => { debugLog('api-timeout', { method }); req.destroy(); cb(false, null, ''); });
   req.write(postData);
   req.end();
 }
