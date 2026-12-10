@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.5.2
+
+### Fixed
+
+- **Draft progress vanishing during a long step**: Telegram lets a draft lapse after its 30-second preview when the re-sent content is unchanged, so a single long tool call (or long thinking) dropped the draft until the next tool call. The in-flight line now carries a step timer (`Bash: npm test… · 42s`), and the daemon re-sends it every 9 seconds, so each refresh differs. A Telegram app that was closed and reopened shows the draft again within about 9 seconds, in place of waiting for the next tool call. Drafts are never stored by Telegram, so a reopened app can't show one before the next refresh.
+- **Draft fallback on a dropped request**: a network error, timeout, 429 or 5xx no longer switches the turn from rich drafts to plain drafts, or from drafts to a progress message. The daemon retries on a later tick, and only a Telegram rejection moves to the next fallback. A timed-out request no longer runs its callback twice. One draft request is in flight at a time, a 429 waits out its `retry_after`, and other failures back off from 3 to 30 seconds. A tool run again resets the step timer.
+
 ## v3.5.1
 
 ### Fixed
