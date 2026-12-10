@@ -6,11 +6,10 @@
 //     (quiet HTML blockquote via editMessageText).
 //   - draft: streams progress via sendRichMessageDraft/sendMessageDraft
 //     (private chats, ephemeral 30s preview, auto-clears on the real reply).
-//     Telegram lets a draft lapse after 30s unless its content changes, and
-//     an app that reconnects only sees the next draft sent. So the in-flight
-//     line carries a "· 42s" step ticker and is re-sent every
-//     DRAFT_REFRESH_MS, which keeps the draft alive and brings it back
-//     shortly after the app is reopened.
+//     A draft lapses about 30s after the app receives it, and an app that
+//     reconnects only sees the next draft sent. So the draft is re-sent every
+//     DRAFT_REFRESH_MS, which keeps it alive and brings it back shortly after
+//     the app is reopened. progress.draftTimer adds a "· 42s" step timer.
 //
 // Reads completed steps from /tmp/telegram-progress.jsonl
 // Reads current in-progress tool from /tmp/telegram-current-tool.txt
@@ -50,7 +49,13 @@ const DRAFT_ID = 1;
 let draftMode = messageArg === 'draft';
 // progress.richDrafts: false keeps drafts plain (Telegram Desktop can leave
 // rich draft frames drawn over the chat).
-let richDraftAvailable = readProgressConfig().richDrafts !== false;
+const progressConfig = readProgressConfig();
+let richDraftAvailable = progressConfig.richDrafts !== false;
+// progress.draftTimer: show "· 42s" on the running step. Off by default:
+// Telegram animates every change to a draft, and some apps re-type the whole
+// draft on each change, so a timer updated every refresh keeps the draft
+// re-typing. Identical refreshes don't animate.
+const DRAFT_TIMER = progressConfig.draftTimer === true;
 let messageId = draftMode ? null : messageArg;
 
 const token = readToken();
@@ -144,9 +149,9 @@ function updateProgress() {
 
   lastProgressText = stepText;
   lastEditAt = Date.now();
-  const stepSec = draftMode ? Math.floor((Date.now() - stepStartedAt) / 1000) : 0;
+  const stepSec = draftMode && DRAFT_TIMER ? Math.floor((Date.now() - stepStartedAt) / 1000) : 0;
   const text = draftMode ? formatProgress(entries, currentTool, stepSec) : stepText;
-  if (draftMode) stats.maxStepSec = Math.max(stats.maxStepSec, stepSec);
+  if (draftMode) stats.maxStepSec = Math.max(stats.maxStepSec, Math.floor((Date.now() - stepStartedAt) / 1000));
 
   if (draftMode) {
     // Try sendRichMessageDraft first (Bot API 10.1) — native markdown rendering.
