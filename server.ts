@@ -28,10 +28,9 @@ import { createRequire } from 'module'
 // The per-chat draft/typing budget the hook daemons share (see claimAiAction
 // in scripts/telegram-shared.cjs): the server's typing calls spend it too,
 // and a 429 on one records the wait for every process.
-const { claimAiAction, noteFlood, readProgressConfig } = createRequire(import.meta.url)('./scripts/telegram-shared.cjs') as {
+const { claimAiAction, noteFlood } = createRequire(import.meta.url)('./scripts/telegram-shared.cjs') as {
   claimAiAction: (chatId: string | number) => boolean
   noteFlood: (chatId: string | number, retryAfterSec?: number) => void
-  readProgressConfig: () => { streamMode?: string; statusUpdates?: boolean }
 }
 function noteTypingFlood(chatId: string | number, err: unknown): void {
   if (err instanceof GrammyError && err.error_code === 429) noteFlood(chatId, err.parameters?.retry_after)
@@ -39,33 +38,6 @@ function noteTypingFlood(chatId: string | number, err: unknown): void {
 function sendTyping(chatId: string | number, where: { message_thread_id?: number } = {}): void {
   if (!claimAiAction(chatId)) return
   void bot.api.sendChatAction(chatId, 'typing', where).catch(err => noteTypingFlood(chatId, err))
-}
-
-// Draft progress (progress.streamMode "draft", private chats) starts at the
-// turn's first visible tool, often 5-10s after the message. Until then show
-// Telegram's own "Thinking…" placeholder (an empty draft, same draft_id as
-// the hook daemon's frames, which then replace it), refreshed before its 30s
-// lapse. It stops once a hook claims the turn, the context is gone (Stop),
-// a message reaches the chat (the reply clears the draft), or after 3 min.
-const DRAFT_PLACEHOLDER_REFRESH_MS = 9000
-const DRAFT_PLACEHOLDER_MAX_MS = 180_000
-function draftProgressFor(chatId: string): boolean {
-  const cfg = readProgressConfig()
-  return cfg.streamMode === 'draft' && cfg.statusUpdates !== false && Number(chatId) > 0
-}
-function draftPlaceholder(chatId: string, thread: number | undefined, msgId: number | undefined): void {
-  const startedAt = Date.now()
-  const tick = (): void => {
-    const ctx = readActiveContext(chatId, thread)
-    if (!ctx || ctx.session_id || (msgId != null && ctx.message_id !== String(msgId))) return
-    if ((lastSentAt.get(chatId) ?? 0) >= startedAt || Date.now() - startedAt > DRAFT_PLACEHOLDER_MAX_MS) return
-    if (claimAiAction(chatId)) {
-      void bot.api.sendMessageDraft(Number(chatId), 1, '', thread != null ? { message_thread_id: thread } : {})
-        .catch(err => noteTypingFlood(chatId, err))
-    }
-    setTimeout(tick, DRAFT_PLACEHOLDER_REFRESH_MS).unref()
-  }
-  tick()
 }
 
 // Markdown helpers live in ./markdown.ts so they can be unit tested without
@@ -218,15 +190,8 @@ if (HEARTBEAT_PATH) {
 // instead, and onThreadGone() updates the topic state. sendChatAction is left
 // alone: claimTopic() probes a topic with it.
 const THREAD_GONE_RE = /thread not found|TOPIC_(?:CLOSED|DELETED)/i
-// Last time a message reached each chat, for draftPlaceholder(): a reply
-// clears the draft, and a placeholder sent after it would show it again.
-const lastSentAt = new Map<string, number>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const result = await prev(method, payload, signal)
-  if (result.ok && method.startsWith('send') && method !== 'sendChatAction' && !method.endsWith('Draft')) {
-    const chat = (payload as { chat_id?: unknown } | undefined)?.chat_id
-    if (chat != null) lastSentAt.set(String(chat), Date.now())
-  }
   if (result.ok || method === 'sendChatAction') return result
   const p = payload as Record<string, unknown> | undefined
   if (p?.message_thread_id == null || !THREAD_GONE_RE.test(result.description ?? '')) return result
@@ -2583,7 +2548,6 @@ async function handleInbound(
   // picks it up (between tool calls or after the turn), with no sign it
   // arrived. Mark it queued. Read before markChatActive rewrites the context.
   const queued = !limitNotice && !!runningTurn(chat_id, messageThreadId)
-  const draftProgress = !limitNotice && draftProgressFor(chat_id)
   if (limitNotice) {
     void bot.api.sendMessage(chat_id, limitNotice, {
       parse_mode: 'HTML',
@@ -2591,14 +2555,14 @@ async function handleInbound(
       ...(msgId != null ? { reply_parameters: { message_id: msgId } } : {}),
       ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),
     }).catch(() => {})
-  } else if (!draftProgress) {
+  } else {
     // Typing indicator — signals "processing" until we reply (or ~5s elapses).
+    // Not a draft placeholder: a draft shows as a message at the bottom of
+    // the chat, so one appearing right after the user's message pushed it up.
     sendTyping(chat_id, messageThreadId != null ? { message_thread_id: messageThreadId } : {})
   }
 
   markChatActive(chat_id, messageThreadId, msgId)
-  // A queued message leaves the running turn's draft alone.
-  if (draftProgress && !queued) draftPlaceholder(chat_id, messageThreadId, msgId)
 
   // Ack reaction — lets the user know we're processing. Fire-and-forget.
   // Telegram only accepts a fixed emoji whitelist (⏳ isn't on it) — if the

@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.5.5
+
+### Fixed
+
+- **Progress stalling after the first tool call**: claiming a turn ran `killDaemon()`, which leaves a stop file even when no daemon is running, and the daemon spawned right after found it and exited at once (`daemon-start` and `daemon-exit` in the same millisecond, `sent: 0`). The draft or progress message then waited for the next tool's hook to respawn one. `spawnDaemon()` now clears the stop file first.
+
+### Removed
+
+- **Draft placeholder on arrival** (v3.5.4): a draft shows as a message at the bottom of the chat, so the "Thinking…" placeholder appearing half a second after the user's message pushed that message up. The server sends the typing action again, and the draft appears at the first tool call, now without the stall above.
+
 ## v3.5.4
 
 ### Fixed
