@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.5.3
+
+### Changed
+
+- **No typing indicator in draft mode**: a draft is itself a typing action in Telegram (`sendMessageTextDraftAction`), so the daemon no longer sends `typing` every 4 seconds alongside it. The two competed in the app, and both spend the same per-chat budget.
+- **One draft/typing budget per chat**: Telegram allows 20 draft or typing calls per 5 seconds and 40 per 30 seconds for each chat, shared by all its topics. The daemons of every topic session and the server's inbound typing now claim a slot in `telegram-budget-<chat>.json` in the temp folder (local caps 16 and 32). A call over the budget is skipped, and the next refresh replaces it. A 429 on one of these calls records its `retry_after` there, and every process waits it out.
+- **Draft stats in `debug.log`**: a draft daemon's `daemon-exit` line carries `sent`, `failed`, `skipped`, `maxGapSec` (the longest gap between two delivered frames) and `maxStepSec`.
+
+### Added
+
+- **`progress.richDrafts`** (draft mode, default `true`): `false` sends plain drafts in place of rich ones, for Telegram Desktop or Mac if they leave rich draft frames on screen.
+
 ## v3.5.2
 
 ### Fixed

@@ -201,6 +201,56 @@ function formatProgressFinalText(entries, elapsedSec) {
   return [finalHead(entries, elapsedSec, false), ...finalLines(entries, s => s)].join('\n');
 }
 
+// Telegram meters sendMessageDraft and sendChatAction together, per chat:
+// 20 calls in 5s and 40 in 30s (https://core.telegram.org/api/bots/ai). All
+// topic sessions of a chat share it, so every daemon and the server claim a
+// slot in one budget file per chat before such a call. The local caps sit
+// below Telegram's to leave room for races between processes. A 429 on one
+// of these calls records Telegram's retry_after, and every process waits it
+// out (Telegram lengthens a penalty that keeps getting hit).
+const AI_WINDOWS = [[5000, 16], [30000, 32]];
+function budgetFile(chatId) {
+  return path.join(tmpDir, `telegram-budget-${String(chatId).replace(/[^0-9-]/g, '')}.json`);
+}
+function readBudget(file) {
+  try {
+    const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { calls: Array.isArray(b.calls) ? b.calls : [], floodUntil: Number(b.floodUntil) || 0 };
+  } catch { return { calls: [], floodUntil: 0 }; }
+}
+function writeBudget(file, b) {
+  const tmp = `${file}.${process.pid}`;
+  try { fs.writeFileSync(tmp, JSON.stringify(b)); fs.renameSync(tmp, file); }
+  catch { try { fs.unlinkSync(tmp); } catch {} }
+}
+// True when a draft/typing call to chatId may go out now (the slot is taken).
+function claimAiAction(chatId, now = Date.now()) {
+  const file = budgetFile(chatId);
+  const b = readBudget(file);
+  if (now < b.floodUntil) return false;
+  const calls = b.calls.filter(t => now - t < 30000);
+  for (const [ms, max] of AI_WINDOWS) {
+    if (calls.filter(t => now - t < ms).length >= max) return false;
+  }
+  calls.push(now);
+  writeBudget(file, { calls, floodUntil: b.floodUntil });
+  return true;
+}
+function noteFlood(chatId, retryAfterSec, now = Date.now()) {
+  if (!(retryAfterSec > 0)) return;
+  const file = budgetFile(chatId);
+  const b = readBudget(file);
+  writeBudget(file, { calls: b.calls, floodUntil: Math.max(b.floodUntil, now + retryAfterSec * 1000) });
+}
+
+// progress.* in command-config.json, read fresh (scripts are short-lived).
+function readProgressConfig() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'command-config.json'), 'utf8'));
+    return (raw && raw.progress) || {};
+  } catch { return {}; }
+}
+
 // Diagnostics: one JSON line per event in STATE_DIR/debug.log, so a dropped
 // progress step or a refused draft leaves a trace (every other failure path
 // here is silent). Rotates to debug.log.1 past 2 MB. TELEGRAM_DEBUG_LOG=0
@@ -221,7 +271,7 @@ function debugLog(event, fields) {
 
 module.exports = {
   P, useSlot, slotFor, SLOT_RE, listActiveSlots, STATE_DIR, STOP_MARKUP,
-  readToken, escapeHtml, debugLog,
+  readToken, escapeHtml, debugLog, claimAiAction, noteFlood, readProgressConfig,
   readProgressLog, writeProgressLog, readCurrentTool,
   formatProgress, formatProgressMarkdown, formatProgressFinalHtml,
   formatProgressFinalMarkdown, formatProgressFinalText,

@@ -24,6 +24,7 @@ import { execFileSync, spawn } from 'child_process'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, rmdirSync, statSync, renameSync, realpathSync, chmodSync, openSync, closeSync } from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, extname, basename, sep } from 'path'
+import { createRequire } from 'module'
 
 // Markdown helpers live in ./markdown.ts so they can be unit tested without
 // starting the bot. githubMdToTelegramMdV2 powers the MarkdownV2 fallback of
@@ -1621,6 +1622,11 @@ function takeReplySummary(chat: string, thread: number | undefined, format: stri
   return out
 }
 const KEEPALIVE_SCRIPT = join(import.meta.dir, 'scripts', 'telegram-typing-keepalive.cjs')
+// The per-chat draft/typing budget the hook daemons share (see claimAiAction
+// in scripts/telegram-shared.cjs): the inbound typing call spends it too.
+const { claimAiAction } = createRequire(import.meta.url)('./scripts/telegram-shared.cjs') as {
+  claimAiAction: (chatId: string | number) => boolean
+}
 
 // Write the active file so PostToolUse hooks auto-start progress tracking for
 // the turn this inbound (text message or inline-button click) triggers. A
@@ -2032,7 +2038,7 @@ bot.on('callback_query:data', async ctx => {
       const limitNotice = rateLimitNotice()
       if (limitNotice) {
         void bot.api.sendMessage(chatId, limitNotice, { parse_mode: 'HTML', disable_notification: true, ...where }).catch(() => {})
-      } else {
+      } else if (claimAiAction(chatId)) {
         void bot.api.sendChatAction(chatId, 'typing', where).catch(() => {})
       }
       markChatActive(chatId, thread, msg?.message_id)
@@ -2530,7 +2536,7 @@ async function handleInbound(
       ...(msgId != null ? { reply_parameters: { message_id: msgId } } : {}),
       ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),
     }).catch(() => {})
-  } else {
+  } else if (claimAiAction(chat_id)) {
     // Typing indicator — signals "processing" until we reply (or ~5s elapses).
     void bot.api.sendChatAction(chat_id, 'typing', {
       ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),

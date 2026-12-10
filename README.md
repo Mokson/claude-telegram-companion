@@ -98,7 +98,8 @@ Set these under `"progress"` in `command-config.json`. [config/command-config.ex
 | Key | Default | Effect |
 | --- | --- | --- |
 | `statusUpdates` | `true` | `false` turns off the live tool-call display. |
-| `streamMode` | `"message"` | `"message"` edits one progress message in place, and the summary stays in the chat. `"draft"` streams the progress as a Telegram draft, which disappears when the reply arrives. A draft shows a timer on the running step and refreshes every 9 seconds. Telegram doesn't store drafts, so after you reopen the app the draft comes back on the next refresh. Drafts work in private chats only, and groups always use `"message"`. |
+| `streamMode` | `"message"` | `"message"` edits one progress message in place, and the summary stays in the chat. `"draft"` streams the progress as a Telegram draft, which disappears when the reply arrives. A draft shows a timer on the running step and refreshes every 9 seconds. Telegram doesn't store drafts, so after you reopen the app the draft comes back on the next refresh. A draft replaces the typing indicator. Drafts work in private chats only, and groups always use `"message"`. |
+| `richDrafts` | `true` | Draft mode only. `false` sends plain drafts in place of rich ones, for Telegram Desktop or Mac if they leave rich draft frames on screen. |
 | `draftSummary` | `true` | Draft mode only. The reply carries the tool history as a collapsed quote at its end. `false` drops the history. |
 
 A new message always shows a notification. The progress message is sent with `disable_notification`, which only mutes the sound and vibration.
