@@ -98,9 +98,9 @@ Set these under `"progress"` in `command-config.json`. [config/command-config.ex
 | Key | Default | Effect |
 | --- | --- | --- |
 | `statusUpdates` | `true` | `false` turns off the live tool-call display. |
-| `streamMode` | `"message"` | `"message"` edits one progress message in place, and the summary stays in the chat. `"draft"` streams the progress as a Telegram draft, which disappears when the reply arrives. A draft refreshes every 9 seconds. Telegram doesn't store drafts, so after you reopen the app the draft comes back on the next refresh. A draft replaces the typing indicator. Drafts work in private chats only, and groups always use `"message"`. |
+| `streamMode` | `"message"` | `"message"` edits one progress message in place, and the summary stays in the chat. `"draft"` streams the progress as a Telegram draft, which disappears when the reply arrives. Telegram's "Thinking…" placeholder shows as soon as your message arrives, and the steps replace it from the first tool call. A draft refreshes every 9 seconds. Telegram apps type out each new part of a draft; the Bot API has no way to turn that off. Telegram doesn't store drafts, so after you reopen the app the draft comes back on the next refresh. A draft replaces the typing indicator. Drafts work in private chats only, and groups always use `"message"`. |
 | `draftTimer` | `false` | Draft mode only. `true` shows how long the running step has taken (`· 42s`). Telegram animates each change to a draft, and some apps re-type the whole draft, so the timer makes the draft re-type every refresh. |
-| `richDrafts` | `true` | Draft mode only. `false` sends plain drafts in place of rich ones, for Telegram Desktop or Mac if they leave rich draft frames on screen. |
+| `richDrafts` | `false` | Draft mode only. `true` sends rich drafts (markdown, an animated thinking block). Telegram apps re-type a changed rich draft from the start, slowly, while a plain draft animates only the added characters. |
 | `draftSummary` | `true` | Draft mode only. The reply carries the tool history as a collapsed quote at its end. `false` drops the history. |
 
 A new message always shows a notification. The progress message is sent with `disable_notification`, which only mutes the sound and vibration.

@@ -47,10 +47,11 @@ const THREAD = Number.isInteger(threadNum) && threadNum > 0 ? { message_thread_i
 // sendMessageDraft (fallback). Otherwise it's a real message_id to edit.
 const DRAFT_ID = 1;
 let draftMode = messageArg === 'draft';
-// progress.richDrafts: false keeps drafts plain (Telegram Desktop can leave
-// rich draft frames drawn over the chat).
+// progress.richDrafts: true sends rich drafts (markdown, animated thinking
+// block). Off by default: apps re-type a changed rich draft from the start,
+// slowly, while a plain draft only animates the added characters.
 const progressConfig = readProgressConfig();
-let richDraftAvailable = progressConfig.richDrafts !== false;
+let richDraftAvailable = progressConfig.richDrafts === true;
 // progress.draftTimer: show "· 42s" on the running step. Off by default:
 // Telegram animates every change to a draft, and some apps re-type the whole
 // draft on each change, so a timer updated every refresh keeps the draft
