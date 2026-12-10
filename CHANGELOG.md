@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.5.4
+
+### Fixed
+
+- **No progress in a fresh session**: the hooks claim a turn only when the inbound message is in the session's transcript, and they read only its last 256 KB. A fresh Claude Code session writes about 300 KB (prompt snapshots, skill and tool listings, request copies) between the message and its first visible tool, so the turn was never claimed: no progress, no draft, and no summary. The check now reads back in 256 KB chunks, up to 4 MB.
+
 ## v3.5.3
 
 ### Changed

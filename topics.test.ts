@@ -92,4 +92,22 @@ describe('keepalive slot selection', () => {
     expect(JSON.parse(readFileSync(join(tmp, 'telegram-active.json'), 'utf8'))).toEqual(mainCtx)
     expect(existsSync(join(tmp, 'telegram-current-tool.txt'))).toBe(false)
   })
+
+  // A fresh Claude Code session writes ~300 KB of snapshots and listings
+  // between the inbound message and its first visible tool.
+  test('the receiving session claims its message behind a large transcript tail', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'tg-big-'))
+    const state = mkdtempSync(join(tmpdir(), 'tg-state-'))
+    writeFileSync(join(tmp, 'telegram-active.json'),
+      JSON.stringify({ chat_id: '7', message_id: '42', timestamp: Math.floor(Date.now() / 1000) }))
+    const transcript = join(tmp, 't.jsonl')
+    const pad = JSON.stringify({ type: 'attachment', blob: 'x'.repeat(100_000) }) + '\n'
+    writeFileSync(transcript, JSON.stringify({ content: '<channel source="telegram" chat_id="7" message_id="42">' }) + '\n' + pad.repeat(6))
+    spawnSync('node', [join(import.meta.dir, 'scripts', 'telegram-typing-keepalive.cjs'), 'pre'], {
+      input: JSON.stringify({ session_id: 'B', transcript_path: transcript, tool_name: 'Bash', tool_input: { command: 'ls' } }),
+      env: { ...process.env, TMPDIR: tmp, TELEGRAM_STATE_DIR: state },
+      timeout: 5000,
+    })
+    expect(JSON.parse(readFileSync(join(tmp, 'telegram-active.json'), 'utf8')).session_id).toBe('B')
+  })
 })
