@@ -342,26 +342,40 @@ function readHookInput() {
 // With the inbound message id recorded (the server writes it), the match is
 // exact: chat_id and message_id are adjacent in the block, and topic messages
 // share their chat's id, so the chat alone can't tell two sessions apart.
+//
+// The scan walks back from the end in 256 KB chunks, up to OWNERSHIP_SCAN_MAX.
+// Claude Code can write several hundred KB (prompt snapshots, skill and tool
+// listings, request copies) between the inbound message and the first visible
+// tool of a fresh session, so a fixed 256 KB tail missed the message.
+const OWNERSHIP_CHUNK = 262144;
+const OWNERSHIP_SCAN_MAX = 4 * 1024 * 1024;
 function sessionOwnsChannel(transcriptPath, ctx) {
   const chatId = ctx && ctx.chat_id;
   if (!transcriptPath || !chatId) return false;
   const msgId = ctx.message_id;
+  // Transcript is JSONL, so the channel block usually appears JSON-escaped.
+  const needles = msgId
+    ? [`chat_id=\\"${chatId}\\" message_id=\\"${msgId}\\"`, `chat_id="${chatId}" message_id="${msgId}"`]
+    : [`chat_id=\\"${chatId}\\"`, `chat_id="${chatId}"`];
+  const overlap = Math.max(...needles.map(n => Buffer.byteLength(n)));
+  let fd;
   try {
-    const fd = fs.openSync(transcriptPath, 'r');
+    fd = fs.openSync(transcriptPath, 'r');
     const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 262144);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const tail = buf.toString('utf8');
-    // Transcript is JSONL, so the channel block usually appears JSON-escaped.
-    if (msgId) {
-      return tail.includes(`chat_id=\\"${chatId}\\" message_id=\\"${msgId}\\"`)
-        || tail.includes(`chat_id="${chatId}" message_id="${msgId}"`);
+    const floor = Math.max(0, size - OWNERSHIP_SCAN_MAX);
+    const buf = Buffer.alloc(OWNERSHIP_CHUNK + overlap);
+    // Each chunk also reads `overlap` bytes past its end, so a needle split
+    // across a chunk boundary is still found.
+    for (let end = size; end > floor; end -= OWNERSHIP_CHUNK) {
+      const start = Math.max(floor, end - OWNERSHIP_CHUNK);
+      const len = Math.min(size, end + overlap) - start;
+      fs.readSync(fd, buf, 0, len, start);
+      const text = buf.toString('utf8', 0, len);
+      if (needles.some(n => text.includes(n))) return true;
     }
-    return tail.includes(`chat_id=\\"${chatId}\\"`)
-      || tail.includes(`chat_id="${chatId}"`);
+    return false;
   } catch { return false; }
+  finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 
 // --- Stop: turn ended (with or without a reply) ---
