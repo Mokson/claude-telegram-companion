@@ -800,7 +800,11 @@ function isDaemonAlive() {
 }
 
 // argv: chat id, progress message id (or "draft"), slot, topic id.
+// The stop file is for a daemon that is still running; killDaemon() leaves it
+// behind even when none was, and a new daemon finding it exits at once (the
+// turn then showed no progress until the next tool's hook respawned one).
 function spawnDaemon(ctx, messageId) {
+  try { fs.unlinkSync(P.STOP_FILE); } catch {}
   try {
     const args = [DAEMON_SCRIPT, String(ctx.chat_id), messageId || '', P.slot, String(inThread(ctx).message_thread_id || '')];
     const child = spawn('node', args, { detached: true, stdio: 'ignore' });
