@@ -112,7 +112,15 @@ function formatDuration(sec) {
 // Live progress as HTML — the primary rendering. HTML blockquotes preserve
 // newlines reliably (rich-markdown paragraphs soft-wrap ✓ lines together)
 // and read quieter than task-list checkboxes.
-function formatProgress(entries, currentTool) {
+// stepSec (draft mode only): seconds the in-flight step has run. Shown as a
+// "· 42s" ticker so each draft refresh differs from the last; Telegram lets
+// an unchanged draft lapse after its 30s preview even when re-sent.
+function stepTicker(stepSec) {
+  const d = formatDuration(stepSec);
+  return d ? ` · ${d}` : '';
+}
+
+function formatProgress(entries, currentTool, stepSec = 0) {
   if (entries.length === 0 && !currentTool) return null;
   const visible = entries.length > MAX_VISIBLE_STEPS
     ? entries.slice(-MAX_VISIBLE_STEPS) : entries;
@@ -125,7 +133,9 @@ function formatProgress(entries, currentTool) {
     lines.push(`✓ ${escapeHtml((entry.label || 'Working').slice(0, 80))}${countSuffix(entry)}`);
   }
   if (currentTool && !doneLabels.has(currentTool)) {
-    lines.push(`▸ ${escapeHtml(currentTool.slice(0, 80))}…`);
+    lines.push(`▸ ${escapeHtml(currentTool.slice(0, 80))}…${stepTicker(stepSec)}`);
+  } else if (stepSec > 0) {
+    lines.push(`▸ Thinking…${stepTicker(stepSec)}`);
   }
   return '<blockquote>' + lines.join('\n') + '</blockquote>';
 }
@@ -135,7 +145,7 @@ function formatProgress(entries, currentTool) {
 // only) for the in-flight tool, or plain "Thinking…" between tools. Built
 // from HTML blocks because markdown quote lines would soft-wrap into one line
 // and markdown isn't parsed inside block tags anyway.
-function formatProgressMarkdown(entries, currentTool) {
+function formatProgressMarkdown(entries, currentTool, stepSec = 0) {
   if (entries.length === 0 && !currentTool) return null;
   const visible = entries.length > MAX_VISIBLE_STEPS
     ? entries.slice(-MAX_VISIBLE_STEPS) : entries;
@@ -149,8 +159,9 @@ function formatProgressMarkdown(entries, currentTool) {
   }
   const inFlight = currentTool && !doneLabels.has(currentTool)
     ? `${escapeHtml(currentTool.slice(0, 80))}…` : 'Thinking…';
+  const inFlightLine = inFlight + stepTicker(stepSec);
   const quote = lines.length > 0 ? `<blockquote>${lines.join('<br>')}</blockquote>\n\n` : '';
-  return `${quote}<tg-thinking>${inFlight}</tg-thinking>`;
+  return `${quote}<tg-thinking>${inFlightLine}</tg-thinking>`;
 }
 
 // Final collapsed history: an expandable blockquote so the tool-call history

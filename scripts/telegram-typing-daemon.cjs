@@ -6,6 +6,11 @@
 //     (quiet HTML blockquote via editMessageText).
 //   - draft: streams progress via sendRichMessageDraft/sendMessageDraft
 //     (private chats, ephemeral 30s preview, auto-clears on the real reply).
+//     Telegram lets a draft lapse after 30s unless its content changes, and
+//     an app that reconnects only sees the next draft sent. So the in-flight
+//     line carries a "· 42s" step ticker and is re-sent every
+//     DRAFT_REFRESH_MS, which keeps the draft alive and brings it back
+//     shortly after the app is reopened.
 //
 // Reads completed steps from /tmp/telegram-progress.jsonl
 // Reads current in-progress tool from /tmp/telegram-current-tool.txt
@@ -57,10 +62,14 @@ process.on('exit', (code) => debugLog('daemon-exit', { code, slot: P.slot, draft
 const MAX_DURATION_MS = 30 * 60 * 1000;
 const TYPING_INTERVAL_MS = 4000;
 const PROGRESS_INTERVAL_MS = 3000;
+const DRAFT_REFRESH_MS = 9000;
 const startedAt = Date.now();
 
 let lastProgressText = '';
 let lastEditAt = 0;
+// The step text without the ticker, and when it last changed.
+let lastStepText = '';
+let stepStartedAt = Date.now();
 
 function shouldStop() {
   if (Date.now() - startedAt > MAX_DURATION_MS) return true;
@@ -89,26 +98,34 @@ function updateProgress() {
   const currentTool = readCurrentTool();
   if (entries.length === 0 && !currentTool) return;
 
-  const text = formatProgress(entries, currentTool);
-  if (!text) return;
+  const stepText = formatProgress(entries, currentTool);
+  if (!stepText) return;
+  if (stepText !== lastStepText) {
+    lastStepText = stepText;
+    stepStartedAt = Date.now();
+  }
 
   const elapsed = Date.now() - lastEditAt;
-  if (text === lastProgressText) {
-    // Message mode: an unchanged message needs no edit. Draft mode: re-send
-    // before the ~30s draft TTL so a long single-tool step doesn't vanish.
-    if (!draftMode || elapsed < 20000) return;
-  } else if (elapsed < 2000) {
+  if (draftMode) {
+    // A new step goes out at once (2s throttle); an unchanged step is
+    // re-sent with its ticker every DRAFT_REFRESH_MS.
+    const changed = lastProgressText === '' || stepText !== lastProgressText;
+    if (elapsed < (changed ? 2000 : DRAFT_REFRESH_MS)) return;
+  } else if (stepText === lastProgressText || elapsed < 2000) {
+    // Message mode: an unchanged message needs no edit.
     return;
   }
 
-  lastProgressText = text;
+  lastProgressText = stepText;
   lastEditAt = Date.now();
+  const stepSec = draftMode ? Math.floor((Date.now() - stepStartedAt) / 1000) : 0;
+  const text = draftMode ? formatProgress(entries, currentTool, stepSec) : stepText;
 
   if (draftMode) {
     // Try sendRichMessageDraft first (Bot API 10.1) — native markdown rendering.
     // Falls back to sendMessageDraft (HTML), then to message mode.
     if (richDraftAvailable) {
-      const mdText = formatProgressMarkdown(entries, currentTool);
+      const mdText = formatProgressMarkdown(entries, currentTool, stepSec);
       if (mdText) {
         telegramPostResult('sendRichMessageDraft', {
           chat_id: Number(chatId),
@@ -116,44 +133,18 @@ function updateProgress() {
           draft_id: DRAFT_ID,
           rich_message: { markdown: mdText },
           ...DRAFT_STOP,
-        }, (ok) => {
-          if (!ok) {
-            richDraftAvailable = false;
-            // Immediately retry with plain sendMessageDraft
-            telegramPostResult('sendMessageDraft', {
-              chat_id: Number(chatId),
-              ...THREAD,
-              draft_id: DRAFT_ID,
-              text,
-              parse_mode: 'HTML',
-              ...DRAFT_STOP,
-            }, (ok2) => {
-              if (!ok2) {
-                draftMode = false;
-                lastProgressText = '';
-                lastEditAt = 0;
-              }
-            });
-          }
+        }, (ok, _id, _desc, rejected) => {
+          if (ok) return;
+          if (!rejected) { retrySoon(); return; }
+          richDraftAvailable = false;
+          // Immediately retry with plain sendMessageDraft
+          sendPlainDraft(text);
         });
         return;
       }
     }
     // Fallback: plain sendMessageDraft with HTML
-    telegramPostResult('sendMessageDraft', {
-      chat_id: Number(chatId),
-      ...THREAD,
-      draft_id: DRAFT_ID,
-      text,
-      parse_mode: 'HTML',
-      ...DRAFT_STOP,
-    }, (ok) => {
-      if (!ok) {
-        draftMode = false;
-        lastProgressText = '';
-        lastEditAt = 0;
-      }
-    });
+    sendPlainDraft(text);
     return;
   }
 
@@ -178,6 +169,29 @@ function updateProgress() {
       if (msgId) messageId = String(msgId);
     });
   }
+}
+
+// A dropped request (network, timeout, 429, 5xx) is retried on a later tick.
+// Only Telegram rejecting the call moves to the next fallback.
+function retrySoon() {
+  lastProgressText = '';
+}
+
+function sendPlainDraft(text) {
+  telegramPostResult('sendMessageDraft', {
+    chat_id: Number(chatId),
+    ...THREAD,
+    draft_id: DRAFT_ID,
+    text,
+    parse_mode: 'HTML',
+    ...DRAFT_STOP,
+  }, (ok, _id, _desc, rejected) => {
+    if (ok) return;
+    if (!rejected) { retrySoon(); return; }
+    draftMode = false;
+    lastProgressText = '';
+    lastEditAt = 0;
+  });
 }
 
 // --- Telegram API ---
@@ -205,7 +219,11 @@ function telegramPost(method, body) {
 
 // Like telegramPost but parses the response so callers can detect failures
 // (e.g. sendMessageDraft unsupported) and read a returned message_id.
-function telegramPostResult(method, body, cb) {
+// cb(ok, messageId, description, rejected) runs once; `rejected` is true when
+// Telegram answered with a 4xx other than 429, i.e. retrying won't help.
+function telegramPostResult(method, body, done) {
+  let called = false;
+  const cb = (...args) => { if (!called) { called = true; done(...args); } };
   const postData = JSON.stringify(body);
   const req = https.request({
     hostname: 'api.telegram.org',
@@ -223,12 +241,14 @@ function telegramPostResult(method, body, cb) {
       try {
         const parsed = JSON.parse(data);
         if (parsed.ok !== true) debugLog('api-fail', { method, code: parsed.error_code, description: parsed.description });
-        cb(parsed.ok === true, (parsed.result && parsed.result.message_id) || null, parsed.description || '');
-      } catch { debugLog('api-fail', { method, status: res.statusCode, unparsable: true }); cb(false, null, ''); }
+        const code = parsed.error_code || res.statusCode;
+        const rejected = parsed.ok !== true && code >= 400 && code < 500 && code !== 429;
+        cb(parsed.ok === true, (parsed.result && parsed.result.message_id) || null, parsed.description || '', rejected);
+      } catch { debugLog('api-fail', { method, status: res.statusCode, unparsable: true }); cb(false, null, '', false); }
     });
   });
-  req.on('error', (e) => { debugLog('api-error', { method, error: e.code || e.message }); cb(false, null, ''); });
-  req.on('timeout', () => { debugLog('api-timeout', { method }); req.destroy(); cb(false, null, ''); });
+  req.on('error', (e) => { if (!called) debugLog('api-error', { method, error: e.code || e.message }); cb(false, null, '', false); });
+  req.on('timeout', () => { debugLog('api-timeout', { method }); cb(false, null, '', false); req.destroy(); });
   req.write(postData);
   req.end();
 }
