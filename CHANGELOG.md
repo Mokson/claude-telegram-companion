@@ -6,6 +6,7 @@
 
 - **No progress in a fresh session**: the hooks claim a turn only when the inbound message is in the session's transcript, and they read only its last 256 KB. A fresh Claude Code session writes about 300 KB (prompt snapshots, skill and tool listings, request copies) between the message and its first visible tool, so the turn was never claimed: no progress, no draft, and no summary. The check now reads back in 256 KB chunks, up to 4 MB.
 - **Draft re-typing every 9 seconds**: Telegram animates every change to a draft, and some apps re-type the whole draft, so the step timer added in v3.5.2 made the draft type itself out again at each refresh. The timer is now opt-in (`progress.draftTimer`, default `false`). Refreshes stay every 9 seconds with identical content, which doesn't animate. v3.5.3 stopped the typing action that competed with drafts, which was the more likely cause of the original drop after 30 seconds.
+- **Draft animation on each step**: each frame now uses a new `draft_id`. Telegram animates a change to a draft with the same id, and some apps re-type the whole draft slowly, while a new id replaces the draft without animation.
 
 ## v3.5.3
 
