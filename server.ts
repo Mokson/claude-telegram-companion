@@ -25,6 +25,20 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, rmdirSync,
 import { homedir, tmpdir } from 'os'
 import { join, extname, basename, sep } from 'path'
 import { createRequire } from 'module'
+// The per-chat draft/typing budget the hook daemons share (see claimAiAction
+// in scripts/telegram-shared.cjs): the server's typing calls spend it too,
+// and a 429 on one records the wait for every process.
+const { claimAiAction, noteFlood } = createRequire(import.meta.url)('./scripts/telegram-shared.cjs') as {
+  claimAiAction: (chatId: string | number) => boolean
+  noteFlood: (chatId: string | number, retryAfterSec?: number) => void
+}
+function noteTypingFlood(chatId: string | number, err: unknown): void {
+  if (err instanceof GrammyError && err.error_code === 429) noteFlood(chatId, err.parameters?.retry_after)
+}
+function sendTyping(chatId: string | number, where: { message_thread_id?: number } = {}): void {
+  if (!claimAiAction(chatId)) return
+  void bot.api.sendChatAction(chatId, 'typing', where).catch(err => noteTypingFlood(chatId, err))
+}
 
 // Markdown helpers live in ./markdown.ts so they can be unit tested without
 // starting the bot. githubMdToTelegramMdV2 powers the MarkdownV2 fallback of
@@ -913,8 +927,14 @@ async function claimTopic(chat_id: string): Promise<number> {
         writeTopics(reg)
         return topic.message_thread_id
       }
-      const usable = await bot.api.sendChatAction(chat_id, 'typing', { message_thread_id: plan.entry.thread_id })
-        .then(() => true, (err: unknown) => !(err instanceof GrammyError && err.error_code === 400))
+      // The probe is a typing call: with no budget slot (or in a flood wait)
+      // the topic is reused unprobed, and a send into it if it is gone falls
+      // back to the main chat (THREAD_GONE_RE).
+      const usable = !claimAiAction(chat_id) || await bot.api.sendChatAction(chat_id, 'typing', { message_thread_id: plan.entry.thread_id })
+        .then(() => true, (err: unknown) => {
+          noteTypingFlood(chat_id, err)
+          return !(err instanceof GrammyError && err.error_code === 400)
+        })
       if (usable) {
         plan.entry.pid = process.pid
         plan.entry.started = myStart()
@@ -1622,11 +1642,6 @@ function takeReplySummary(chat: string, thread: number | undefined, format: stri
   return out
 }
 const KEEPALIVE_SCRIPT = join(import.meta.dir, 'scripts', 'telegram-typing-keepalive.cjs')
-// The per-chat draft/typing budget the hook daemons share (see claimAiAction
-// in scripts/telegram-shared.cjs): the inbound typing call spends it too.
-const { claimAiAction } = createRequire(import.meta.url)('./scripts/telegram-shared.cjs') as {
-  claimAiAction: (chatId: string | number) => boolean
-}
 
 // Write the active file so PostToolUse hooks auto-start progress tracking for
 // the turn this inbound (text message or inline-button click) triggers. A
@@ -2038,8 +2053,8 @@ bot.on('callback_query:data', async ctx => {
       const limitNotice = rateLimitNotice()
       if (limitNotice) {
         void bot.api.sendMessage(chatId, limitNotice, { parse_mode: 'HTML', disable_notification: true, ...where }).catch(() => {})
-      } else if (claimAiAction(chatId)) {
-        void bot.api.sendChatAction(chatId, 'typing', where).catch(() => {})
+      } else {
+        sendTyping(chatId, where)
       }
       markChatActive(chatId, thread, msg?.message_id)
     }
@@ -2536,11 +2551,9 @@ async function handleInbound(
       ...(msgId != null ? { reply_parameters: { message_id: msgId } } : {}),
       ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),
     }).catch(() => {})
-  } else if (claimAiAction(chat_id)) {
+  } else {
     // Typing indicator — signals "processing" until we reply (or ~5s elapses).
-    void bot.api.sendChatAction(chat_id, 'typing', {
-      ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),
-    }).catch(() => {})
+    sendTyping(chat_id, messageThreadId != null ? { message_thread_id: messageThreadId } : {})
   }
 
   // A message that lands while a turn is running waits until Claude Code

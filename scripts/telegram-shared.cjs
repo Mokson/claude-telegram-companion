@@ -223,24 +223,50 @@ function writeBudget(file, b) {
   try { fs.writeFileSync(tmp, JSON.stringify(b)); fs.renameSync(tmp, file); }
   catch { try { fs.unlinkSync(tmp); } catch {} }
 }
+// Read-modify-write of a budget file under an exclusive lock file, so one
+// process's claim can't overwrite another's flood wait. A lock older than 1s
+// is a crashed holder's and is broken. Returns fn()'s result, or `busy` when
+// the lock stays taken past waitMs.
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+function withBudgetLock(file, waitMs, busy, fn) {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lock, 'wx')); break; } catch (e) {
+      if (e.code !== 'EEXIST') return fn(); // can't lock here: best effort
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 1000) { fs.unlinkSync(lock); continue; }
+      } catch { continue; }
+      if (Date.now() > deadline) return busy;
+      Atomics.wait(SLEEP_CELL, 0, 0, 2);
+    }
+  }
+  try { return fn(); } finally { try { fs.unlinkSync(lock); } catch {} }
+}
+
 // True when a draft/typing call to chatId may go out now (the slot is taken).
+// A contended lock counts as no slot: the caller retries on its next tick.
 function claimAiAction(chatId, now = Date.now()) {
   const file = budgetFile(chatId);
-  const b = readBudget(file);
-  if (now < b.floodUntil) return false;
-  const calls = b.calls.filter(t => now - t < 30000);
-  for (const [ms, max] of AI_WINDOWS) {
-    if (calls.filter(t => now - t < ms).length >= max) return false;
-  }
-  calls.push(now);
-  writeBudget(file, { calls, floodUntil: b.floodUntil });
-  return true;
+  return withBudgetLock(file, 50, false, () => {
+    const b = readBudget(file);
+    if (now < b.floodUntil) return false;
+    const calls = b.calls.filter(t => now - t < 30000);
+    for (const [ms, max] of AI_WINDOWS) {
+      if (calls.filter(t => now - t < ms).length >= max) return false;
+    }
+    calls.push(now);
+    writeBudget(file, { calls, floodUntil: b.floodUntil });
+    return true;
+  });
 }
 function noteFlood(chatId, retryAfterSec, now = Date.now()) {
   if (!(retryAfterSec > 0)) return;
   const file = budgetFile(chatId);
-  const b = readBudget(file);
-  writeBudget(file, { calls: b.calls, floodUntil: Math.max(b.floodUntil, now + retryAfterSec * 1000) });
+  withBudgetLock(file, 500, undefined, () => {
+    const b = readBudget(file);
+    writeBudget(file, { calls: b.calls, floodUntil: Math.max(b.floodUntil, now + retryAfterSec * 1000) });
+  });
 }
 
 // progress.* in command-config.json, read fresh (scripts are short-lived).
