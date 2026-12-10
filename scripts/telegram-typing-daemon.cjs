@@ -45,12 +45,7 @@ const THREAD = Number.isInteger(threadNum) && threadNum > 0 ? { message_thread_i
 
 // "draft" sentinel → stream via sendRichMessageDraft (preferred) or
 // sendMessageDraft (fallback). Otherwise it's a real message_id to edit.
-// A fresh draft_id per frame: Telegram animates a change to a draft with the
-// same id (some apps re-type the whole draft, slowly), while a new id
-// replaces the draft without animation. Ids start from the clock so a
-// respawned daemon doesn't reuse its predecessor's.
-let draftSeq = Date.now() % 1000000000;
-function nextDraftId() { draftSeq += 1; return draftSeq; }
+const DRAFT_ID = 1;
 let draftMode = messageArg === 'draft';
 // progress.richDrafts: false keeps drafts plain (Telegram Desktop can leave
 // rich draft frames drawn over the chat).
@@ -168,7 +163,7 @@ function updateProgress() {
         telegramPostResult('sendRichMessageDraft', {
           chat_id: Number(chatId),
           ...THREAD,
-          draft_id: nextDraftId(),
+          draft_id: DRAFT_ID,
           rich_message: { markdown: mdText },
           ...DRAFT_STOP,
         }, (ok, _id, _desc, rejected, retryAfter) => {
@@ -236,7 +231,7 @@ function sendPlainDraft(text) {
   telegramPostResult('sendMessageDraft', {
     chat_id: Number(chatId),
     ...THREAD,
-    draft_id: nextDraftId(),
+    draft_id: DRAFT_ID,
     text,
     parse_mode: 'HTML',
     ...DRAFT_STOP,
