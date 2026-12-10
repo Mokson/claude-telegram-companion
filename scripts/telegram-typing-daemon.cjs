@@ -27,6 +27,7 @@ const {
   P, useSlot, SLOT_RE, STOP_MARKUP,
   readToken, readProgressLog, readCurrentTool, debugLog,
   formatProgress, formatProgressMarkdown,
+  claimAiAction, noteFlood, readProgressConfig,
 } = require('./telegram-shared.cjs');
 
 // Native Stop button on drafts (Bot API 10.3). Pressing it sends the server a
@@ -47,7 +48,9 @@ const THREAD = Number.isInteger(threadNum) && threadNum > 0 ? { message_thread_i
 // sendMessageDraft (fallback). Otherwise it's a real message_id to edit.
 const DRAFT_ID = 1;
 let draftMode = messageArg === 'draft';
-let richDraftAvailable = true;
+// progress.richDrafts: false keeps drafts plain (Telegram Desktop can leave
+// rich draft frames drawn over the chat).
+let richDraftAvailable = readProgressConfig().richDrafts !== false;
 let messageId = draftMode ? null : messageArg;
 
 const token = readToken();
@@ -55,7 +58,12 @@ if (!token) process.exit(1);
 
 fs.writeFileSync(P.PID_FILE, String(process.pid));
 debugLog('daemon-start', { mode: messageArg, slot: P.slot });
-process.on('exit', (code) => debugLog('daemon-exit', { code, slot: P.slot, draftMode, richDraftAvailable }));
+// Per-run draft stats for the exit line: sent/failed frames, frames skipped
+// by the shared budget, the longest gap between two delivered frames (it
+// should stay near DRAFT_REFRESH_MS) and the longest step.
+const stats = { sent: 0, failed: 0, skipped: 0, maxGapSec: 0, maxStepSec: 0 };
+let lastSentAt = 0;
+process.on('exit', (code) => debugLog('daemon-exit', { code, slot: P.slot, draftMode, richDraftAvailable, ...(messageArg === 'draft' ? stats : {}) }));
 
 // Long enough to cover extended autonomous tasks; turn teardown normally
 // stops the daemon much earlier via STOP_FILE or active-file removal.
@@ -90,9 +98,15 @@ function cleanup() {
 
 // --- Typing ---
 
+// Draft mode sends none: a draft is itself a typing action in Telegram
+// (sendMessageTextDraftAction), so a plain "typing" from the same bot would
+// compete with it, and both spend the same per-chat budget.
 function sendTyping() {
   if (shouldStop()) { cleanup(); process.exit(0); }
-  telegramPost('sendChatAction', { chat_id: chatId, ...THREAD, action: 'typing' });
+  if (draftMode || !claimAiAction(chatId)) return;
+  telegramPostResult('sendChatAction', { chat_id: chatId, ...THREAD, action: 'typing' }, (ok, _id, _desc, _rej, retryAfter) => {
+    if (!ok) noteFlood(chatId, retryAfter);
+  });
 }
 
 // --- Progress ---
@@ -121,6 +135,8 @@ function updateProgress() {
     // re-sent with its ticker every DRAFT_REFRESH_MS.
     const changed = lastProgressText === '' || stepText !== lastProgressText;
     if (elapsed < (changed ? 2000 : DRAFT_REFRESH_MS)) return;
+    // Over the shared per-chat budget (or in its flood window): try next tick.
+    if (!claimAiAction(chatId)) { stats.skipped++; return; }
   } else if (stepText === lastProgressText || elapsed < 2000) {
     // Message mode: an unchanged message needs no edit.
     return;
@@ -130,6 +146,7 @@ function updateProgress() {
   lastEditAt = Date.now();
   const stepSec = draftMode ? Math.floor((Date.now() - stepStartedAt) / 1000) : 0;
   const text = draftMode ? formatProgress(entries, currentTool, stepSec) : stepText;
+  if (draftMode) stats.maxStepSec = Math.max(stats.maxStepSec, stepSec);
 
   if (draftMode) {
     // Try sendRichMessageDraft first (Bot API 10.1) — native markdown rendering.
@@ -148,8 +165,9 @@ function updateProgress() {
           if (ok) { draftSent(); return; }
           if (!rejected) { retryLater(retryAfter); return; }
           richDraftAvailable = false;
-          // Immediately retry with plain sendMessageDraft
-          sendPlainDraft(text);
+          // Retry with plain sendMessageDraft now if the budget allows
+          if (claimAiAction(chatId)) sendPlainDraft(text);
+          else { stats.skipped++; draftInFlight = false; lastProgressText = ''; }
         });
         return;
       }
@@ -189,10 +207,16 @@ function updateProgress() {
 function draftSent() {
   draftInFlight = false;
   backoffMs = 0;
+  const now = Date.now();
+  if (lastSentAt) stats.maxGapSec = Math.max(stats.maxGapSec, Math.round((now - lastSentAt) / 1000));
+  lastSentAt = now;
+  stats.sent++;
 }
 
 function retryLater(retryAfterSec) {
   draftInFlight = false;
+  stats.failed++;
+  noteFlood(chatId, retryAfterSec);
   backoffMs = Math.min(Math.max(backoffMs * 2, 3000), 30000);
   blockedUntil = Date.now() + (retryAfterSec > 0 ? retryAfterSec * 1000 : backoffMs);
   lastProgressText = '';
