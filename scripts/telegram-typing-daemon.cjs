@@ -67,9 +67,15 @@ const startedAt = Date.now();
 
 let lastProgressText = '';
 let lastEditAt = 0;
-// The step text without the ticker, and when it last changed.
-let lastStepText = '';
+// The step (text without the ticker + current-tool file mtime, which every
+// PreToolUse rewrites) and when it last changed.
+let lastStepKey = '';
 let stepStartedAt = Date.now();
+// One draft request at a time (across the rich→plain fallback), and no
+// draft before blockedUntil (429 retry_after or transient-failure backoff).
+let draftInFlight = false;
+let blockedUntil = 0;
+let backoffMs = 0;
 
 function shouldStop() {
   if (Date.now() - startedAt > MAX_DURATION_MS) return true;
@@ -100,13 +106,17 @@ function updateProgress() {
 
   const stepText = formatProgress(entries, currentTool);
   if (!stepText) return;
-  if (stepText !== lastStepText) {
-    lastStepText = stepText;
+  let toolMtime = 0;
+  try { toolMtime = fs.statSync(P.CURRENT_TOOL_FILE).mtimeMs; } catch {}
+  const stepKey = `${toolMtime}\n${stepText}`;
+  if (stepKey !== lastStepKey) {
+    lastStepKey = stepKey;
     stepStartedAt = Date.now();
   }
 
   const elapsed = Date.now() - lastEditAt;
   if (draftMode) {
+    if (draftInFlight || Date.now() < blockedUntil) return;
     // A new step goes out at once (2s throttle); an unchanged step is
     // re-sent with its ticker every DRAFT_REFRESH_MS.
     const changed = lastProgressText === '' || stepText !== lastProgressText;
@@ -127,15 +137,16 @@ function updateProgress() {
     if (richDraftAvailable) {
       const mdText = formatProgressMarkdown(entries, currentTool, stepSec);
       if (mdText) {
+        draftInFlight = true;
         telegramPostResult('sendRichMessageDraft', {
           chat_id: Number(chatId),
           ...THREAD,
           draft_id: DRAFT_ID,
           rich_message: { markdown: mdText },
           ...DRAFT_STOP,
-        }, (ok, _id, _desc, rejected) => {
-          if (ok) return;
-          if (!rejected) { retrySoon(); return; }
+        }, (ok, _id, _desc, rejected, retryAfter) => {
+          if (ok) { draftSent(); return; }
+          if (!rejected) { retryLater(retryAfter); return; }
           richDraftAvailable = false;
           // Immediately retry with plain sendMessageDraft
           sendPlainDraft(text);
@@ -144,6 +155,7 @@ function updateProgress() {
       }
     }
     // Fallback: plain sendMessageDraft with HTML
+    draftInFlight = true;
     sendPlainDraft(text);
     return;
   }
@@ -171,9 +183,18 @@ function updateProgress() {
   }
 }
 
-// A dropped request (network, timeout, 429, 5xx) is retried on a later tick.
-// Only Telegram rejecting the call moves to the next fallback.
-function retrySoon() {
+// A dropped request (network, timeout, 429, 5xx) is retried after a backoff
+// (3s doubling to 30s, or Telegram's retry_after). Only Telegram rejecting
+// the call moves to the next fallback.
+function draftSent() {
+  draftInFlight = false;
+  backoffMs = 0;
+}
+
+function retryLater(retryAfterSec) {
+  draftInFlight = false;
+  backoffMs = Math.min(Math.max(backoffMs * 2, 3000), 30000);
+  blockedUntil = Date.now() + (retryAfterSec > 0 ? retryAfterSec * 1000 : backoffMs);
   lastProgressText = '';
 }
 
@@ -185,9 +206,10 @@ function sendPlainDraft(text) {
     text,
     parse_mode: 'HTML',
     ...DRAFT_STOP,
-  }, (ok, _id, _desc, rejected) => {
-    if (ok) return;
-    if (!rejected) { retrySoon(); return; }
+  }, (ok, _id, _desc, rejected, retryAfter) => {
+    if (ok) { draftSent(); return; }
+    if (!rejected) { retryLater(retryAfter); return; }
+    draftInFlight = false;
     draftMode = false;
     lastProgressText = '';
     lastEditAt = 0;
@@ -219,8 +241,9 @@ function telegramPost(method, body) {
 
 // Like telegramPost but parses the response so callers can detect failures
 // (e.g. sendMessageDraft unsupported) and read a returned message_id.
-// cb(ok, messageId, description, rejected) runs once; `rejected` is true when
-// Telegram answered with a 4xx other than 429, i.e. retrying won't help.
+// cb(ok, messageId, description, rejected, retryAfter) runs once; `rejected`
+// is true when Telegram answered with a 4xx other than 429, i.e. retrying
+// won't help; retryAfter is a 429's wait in seconds.
 function telegramPostResult(method, body, done) {
   let called = false;
   const cb = (...args) => { if (!called) { called = true; done(...args); } };
@@ -243,7 +266,8 @@ function telegramPostResult(method, body, done) {
         if (parsed.ok !== true) debugLog('api-fail', { method, code: parsed.error_code, description: parsed.description });
         const code = parsed.error_code || res.statusCode;
         const rejected = parsed.ok !== true && code >= 400 && code < 500 && code !== 429;
-        cb(parsed.ok === true, (parsed.result && parsed.result.message_id) || null, parsed.description || '', rejected);
+        const retryAfter = (parsed.parameters && parsed.parameters.retry_after) || 0;
+        cb(parsed.ok === true, (parsed.result && parsed.result.message_id) || null, parsed.description || '', rejected, retryAfter);
       } catch { debugLog('api-fail', { method, status: res.statusCode, unparsable: true }); cb(false, null, '', false); }
     });
   });
