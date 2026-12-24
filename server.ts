@@ -57,9 +57,11 @@ import {
   type InboundEntity,
   type RichMediaRef,
 } from './markdown.ts'
-import { parseRelayCommand, runRelay, type RelayIO, type RelayResult, type RelaySpec } from './relay.ts'
+import { guardIO, parseRelayCommand, permissionDialog, PermissionDialogError, runRelay, type RelayIO, type RelayResult, type RelaySpec } from './relay.ts'
 import { instructions, TOOLS } from './surface.ts'
 import { probeChannelSession } from './channel.ts'
+import { failStart } from './handshake.ts'
+import { eligibleApprovers, expandedText, mayAnswer, PermissionRequests, REFUSAL_TEXT, type Behavior, type Responder } from './permissions.ts'
 import { routeOf, findTopic, planClaim, toMainChat, slotSuffix, topicName, type TopicEntry, type TopicRegistry, type TopicRoute } from './topics.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR
@@ -83,12 +85,7 @@ const TOKEN = process.env.TELEGRAM_BOT_TOKEN
 const STATIC = process.env.TELEGRAM_ACCESS_MODE === 'static'
 
 if (!TOKEN) {
-  process.stderr.write(
-    `telegram channel: TELEGRAM_BOT_TOKEN required\n` +
-    `  set in ${ENV_FILE}\n` +
-    `  format: TELEGRAM_BOT_TOKEN=123456789:AAH...\n`,
-  )
-  process.exit(1)
+  await failStart(`no bot token. Set TELEGRAM_BOT_TOKEN=123456789:AAH... in ${ENV_FILE}, then reconnect in /mcp.`)
 }
 const INBOX_DIR = join(STATE_DIR, 'inbox')
 const LOCK_FILE = join(STATE_DIR, 'poll.lock')
@@ -144,6 +141,15 @@ function acquirePollLock(): boolean {
 }
 
 const isPollingLeader = acquirePollLock()
+
+// Only our own lock: another server may have taken over since.
+function releasePollLock(): void {
+  try {
+    if (parseInt(readFileSync(LOCK_FILE, 'utf8'), 10) === process.pid) rmSync(LOCK_FILE)
+  } catch {}
+}
+
+const isTokenRejected = (err: unknown): err is GrammyError => err instanceof GrammyError && [401, 404].includes(err.error_code)
 let queueReplayInFlight = false
 
 // Last-resort safety net — without these the process dies silently on any
@@ -233,7 +239,7 @@ type Access = {
   textChunkLimit?: number
   /** Split on paragraph boundaries instead of hard char count. */
   chunkMode?: 'length' | 'newline'
-  /** User IDs who receive permission relay requests. Falls back to allowFrom if absent or empty. */
+  /** Paired users who may see and answer permission requests. Absent or empty: every paired user. See permissions.ts. */
   permissionApprovers?: string[]
 }
 
@@ -1110,10 +1116,9 @@ const mcp = new Server(
       experimental: {
         'claude/channel': {},
         // Permission-relay opt-in (anthropics/claude-cli-internal#23061).
-        // Declaring this asserts we authenticate the replier — which we do:
-        // gate()/access.allowFrom already drops non-allowlisted senders before
-        // handleInbound runs. A server that can't authenticate the replier
-        // should NOT declare this.
+        // Declaring this asserts we authenticate the replier, which
+        // permissions.ts does for every answer. A server that can't
+        // authenticate the replier should NOT declare this.
         'claude/channel/permission': {},
       },
     },
@@ -1122,13 +1127,26 @@ const mcp = new Server(
   },
 )
 
-// Stores full permission details for "See more" expansion keyed by request_id.
-const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()
+// Requests this session's Claude is waiting on.
+const permissions = new PermissionRequests(loadAccess)
 
-// Receive permission_request from CC → format → send to all allowlisted DMs.
-// Groups are intentionally excluded — the security thread resolution was
-// "single-user mode for official plugins." Anyone in access.allowFrom
-// already passed explicit pairing; group members haven't.
+function responderOf(ctx: Context): Responder {
+  return { user_id: String(ctx.from?.id ?? ''), chat_id: String(ctx.chat?.id ?? ''), chat_type: ctx.chat?.type }
+}
+
+function sendDecision(request_id: string, behavior: Behavior): Promise<void> {
+  return mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior } })
+}
+
+// Terminal output can show the open permission dialog, so while a request is
+// open, or `screen` shows a dialog, only a chat that could answer it gets it.
+function mayShowTerminal(chat_id: string, screen: string): boolean {
+  return (!permissions.anyOpen() && !permissionDialog(screen))
+    || mayAnswer(loadAccess(), { user_id: chat_id, chat_id, chat_type: 'private' })
+}
+
+// Receive permission_request from CC → format → send to each eligible
+// approver's DM. Groups are intentionally excluded.
 mcp.setNotificationHandler(
   z.object({
     method: z.literal('notifications/claude/channel/permission_request'),
@@ -1141,17 +1159,16 @@ mcp.setNotificationHandler(
   }),
   async ({ params }) => {
     const { request_id, tool_name, description, input_preview } = params
-    pendingPermissions.set(request_id, { tool_name, description, input_preview })
-    const access = loadAccess()
+    if (!permissions.open(request_id, { tool_name, description, input_preview })) return
     const text = `🔐 Permission: ${tool_name}`
     const keyboard = new InlineKeyboard()
       .text('See more', `perm:more:${request_id}`)
       .text('✅ Allow', `perm:allow:${request_id}`)
       .text('❌ Deny', `perm:deny:${request_id}`)
-    const targets =
-      access.permissionApprovers && access.permissionApprovers.length > 0
-        ? access.permissionApprovers
-        : access.allowFrom
+    const targets = eligibleApprovers(loadAccess())
+    if (targets.length === 0) {
+      process.stderr.write('telegram channel: permission request not sent, no paired user may answer it (see permissionApprovers in access.json)\n')
+    }
     for (const chat_id of targets) {
       // In this session's topic, so the tap routes back to this session.
       void bot.api.sendMessage(chat_id, text, { reply_markup: keyboard, ...ownTopicOf(chat_id) }).catch(e => {
@@ -1502,6 +1519,15 @@ mcp.onerror = err => {
   process.stderr.write(`telegram channel: MCP error: ${err}\n`)
 }
 
+// A rejected token is a failed start: connecting first would leave a server
+// that looks healthy and hears nothing. Offline, it connects and retries.
+const tokenCheck = bot.init().then(() => undefined, err => err)
+const tokenError = await Promise.race([tokenCheck, new Promise(r => setTimeout(r, 3000))])
+if (isTokenRejected(tokenError)) {
+  releasePollLock()
+  await failStart(`Telegram rejected the bot token (${tokenError.error_code}). Set a valid TELEGRAM_BOT_TOKEN in ${ENV_FILE}, then reconnect in /mcp.`)
+}
+
 await mcp.connect(new StdioServerTransport())
 
 // Replay any inbound messages persisted by a previous session that never got
@@ -1523,9 +1549,7 @@ function shutdown(): void {
   shuttingDown = true
   process.stderr.write('telegram channel: shutting down\n')
   releaseSessionTopics()
-  try {
-    if (parseInt(readFileSync(LOCK_FILE, 'utf8'), 10) === process.pid) rmSync(LOCK_FILE)
-  } catch {}
+  releasePollLock()
   // bot.stop() signals the poll loop to end; the current getUpdates request
   // may take up to its long-poll timeout to return. Force-exit after 2s.
   setTimeout(() => process.exit(0), 2000)
@@ -1734,12 +1758,13 @@ function ownTmuxPane(): string | undefined {
   return undefined
 }
 
-function paneTail(pane: string, lines = 12): string | undefined {
+// The end of what the terminal shows, and whether this chat may see it.
+function paneTail(pane: string, chat_id: string, lines = 12): { tail?: string; visible: boolean } {
   try {
     const out = execFileSync('tmux', ['capture-pane', '-p', '-t', pane], { encoding: 'utf8', timeout: 2000 })
     const rows = out.split('\n').map(l => l.trimEnd()).filter(l => l.trim())
-    return rows.slice(-lines).join('\n').slice(-1500) || undefined
-  } catch { return undefined }
+    return { tail: rows.slice(-lines).join('\n').slice(-1500) || undefined, visible: mayShowTerminal(chat_id, out) }
+  } catch { return { visible: false } }
 }
 
 async function checkStuck(chat_id: string, thread: number | undefined, since: number): Promise<void> {
@@ -1750,7 +1775,7 @@ async function checkStuck(chat_id: string, thread: number | undefined, since: nu
   if ((ctx.timestamp ?? 0) * 1000 > since + 1000) return
   if (rateLimitNotice()) return
   const pane = ownTmuxPane()
-  const tail = pane ? paneTail(pane) : undefined
+  const { tail, visible } = pane ? paneTail(pane, chat_id) : { tail: undefined, visible: false }
   // A long think before the first tool call fires no hook; the spinner line
   // shows the session is working, so check again later instead.
   if (tail && /esc to interrupt/.test(tail)) {
@@ -1761,7 +1786,7 @@ async function checkStuck(chat_id: string, thread: number | undefined, since: nu
   }
   const mins = Math.round(STUCK_AFTER_MS / 60_000)
   const text = `⚠️ <b>No response after ${mins} min — the Claude session looks stuck.</b>\n`
-    + (tail
+    + (tail && visible
       ? `Its terminal shows:\n<pre>${escapeHtml(tail)}</pre>`
       : 'It may be waiting on a terminal prompt, or not running.')
   await bot.api.sendMessage(chat_id, text, {
@@ -1851,10 +1876,15 @@ async function relayLocked(spec: RelaySpec, cmd: string, say: (html: string) => 
       }
     },
   }
+  const seen = permissions.count
   let result: RelayResult
   try {
-    result = await runRelay(spec, io, spec.mode === 'compact' ? () => { void say(`🗜 Compacting…`) } : undefined)
+    result = await runRelay(spec, guardIO(io, () => permissions.count !== seen), spec.mode === 'compact' ? () => { void say(`🗜 Compacting…`) } : undefined)
   } catch (err) {
+    if (err instanceof PermissionDialogError) {
+      await say(`Stopped ${cmd}: Claude is asking for a permission. The command may still be typed or open in the terminal; clear it there before you send another.`)
+      return
+    }
     process.stderr.write(`telegram channel: relay of ${spec.command} failed: ${err}\n`)
     await say(`Couldn't reach the terminal to run ${cmd}.`)
     return
@@ -1864,9 +1894,9 @@ async function relayLocked(spec: RelaySpec, cmd: string, say: (html: string) => 
       await say(`⏳ The session is busy. Tap ⏹ Stop or wait, then send ${cmd} again.`)
       return
     case 'blocked': {
-      const tail = paneTail(pane)
+      const { tail, visible } = paneTail(pane, chat)
       await say(`Can't run ${cmd}: the terminal isn't at its prompt.`
-        + (tail ? `\n<pre>${escapeHtml(tail)}</pre>` : ''))
+        + (tail && visible ? `\n<pre>${escapeHtml(tail)}</pre>` : ''))
       return
     }
     case 'timeout':
@@ -1956,7 +1986,7 @@ const answeredRichButtons = new Map<string, string>()
 //  - `perm:{allow,deny,more}:<id>` — built-in permission-reply keyboard
 //  - `usr:<payload>`               — custom buttons attached via reply(buttons)
 //  - `ctl:stop`                    — Stop button on the progress message
-// Security mirrors the text-reply path: sender must pass the inbound gate.
+// Security: `perm:` follows permissions.ts, the others canPressButtons().
 bot.on('callback_query:data', async ctx => {
   const data = ctx.callbackQuery.data
 
@@ -2089,46 +2119,32 @@ bot.on('callback_query:data', async ctx => {
     await ctx.answerCallbackQuery().catch(() => {})
     return
   }
-  const access = loadAccess()
-  const senderId = String(ctx.from.id)
-  if (!access.allowFrom.includes(senderId)) {
-    await ctx.answerCallbackQuery({ text: 'Not authorized.' }).catch(() => {})
-    return
-  }
-  const [, behavior, request_id] = m
+  const [, action, request_id] = m as unknown as [string, Behavior | 'more', string]
+  const who = responderOf(ctx)
 
-  if (behavior === 'more') {
-    const details = pendingPermissions.get(request_id)
-    if (!details) {
-      await ctx.answerCallbackQuery({ text: 'Details no longer available.' }).catch(() => {})
+  if (action === 'more') {
+    const details = permissions.details(request_id, who)
+    if (typeof details === 'string') {
+      await ctx.answerCallbackQuery({ text: REFUSAL_TEXT[details] }).catch(() => {})
       return
     }
-    const { tool_name, description, input_preview } = details
-    let prettyInput: string
-    try {
-      prettyInput = JSON.stringify(JSON.parse(input_preview), null, 2)
-    } catch {
-      prettyInput = input_preview
-    }
-    const expanded =
-      `🔐 Permission: ${tool_name}\n\n` +
-      `tool_name: ${tool_name}\n` +
-      `description: ${description}\n` +
-      `input_preview:\n${prettyInput}`
     const keyboard = new InlineKeyboard()
       .text('✅ Allow', `perm:allow:${request_id}`)
       .text('❌ Deny', `perm:deny:${request_id}`)
-    await ctx.editMessageText(expanded, { reply_markup: keyboard }).catch(() => {})
-    await ctx.answerCallbackQuery().catch(() => {})
+    const shown = await ctx.editMessageText(expandedText(request_id, details), { reply_markup: keyboard }).then(() => true, () => false)
+    await ctx.answerCallbackQuery(shown ? {} : { text: "Couldn't show the details. See the terminal." }).catch(() => {})
     return
   }
 
   // The decision counts only once Claude has it; until then the request stays
   // answerable (and a routed tap stays in its inbox to retry).
-  const decision = mcp.notification({
-    method: 'notifications/claude/channel/permission',
-    params: { request_id, behavior },
-  })
+  const decision = permissions.decide(request_id, who, () => sendDecision(request_id, action))
+  if (typeof decision === 'string') {
+    await ctx.answerCallbackQuery({ text: REFUSAL_TEXT[decision] }).catch(() => {})
+    // A closed request's notice keeps its text and loses its buttons.
+    if (decision === 'answered' || decision === 'expired') await ctx.editMessageReplyMarkup({}).catch(() => {})
+    return
+  }
   routedDelivery(decision)
   try {
     await decision
@@ -2137,8 +2153,7 @@ bot.on('callback_query:data', async ctx => {
     await ctx.answerCallbackQuery({ text: "Couldn't reach the session; try again." }).catch(() => {})
     return
   }
-  pendingPermissions.delete(request_id)
-  const label = behavior === 'allow' ? '✅ Allowed' : '❌ Denied'
+  const label = action === 'allow' ? '✅ Allowed' : '❌ Denied'
   await ctx.answerCallbackQuery({ text: label }).catch(() => {})
   // Replace buttons with the outcome so the same request can't be answered
   // twice and the chat history shows what was chosen.
@@ -2491,29 +2506,36 @@ async function handleInbound(
     : ctx.message?.message_thread_id
   if (ctx.chat?.type === 'private') lastThreadByChat.set(chat_id, messageThreadId ?? null)
 
-  // Permission-reply intercept: if this looks like "yes xxxxx" for a
-  // pending permission request, emit the structured event instead of
-  // relaying as chat. gate() also delivers members of groups and channels
-  // whose allowFrom is empty, so only DM-allowlisted senders may resolve a
-  // permission prompt, matching the inline-button path. Anyone else falls
-  // through to the normal relay.
-  const permMatch = PERMISSION_REPLY_RE.exec(text)
-  if (permMatch && from && access.allowFrom.includes(String(from.id))) {
-    const delivery = mcp.notification({
-      method: 'notifications/claude/channel/permission',
-      params: {
-        request_id: permMatch[2]!.toLowerCase(),
-        behavior: permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny',
-      },
-    })
-    routedDelivery(delivery)
-    delivery.catch(err => {
+  // Permission-reply intercept: "yes xxxxx" in a DM is answered under the same
+  // rule as the buttons. It never becomes a chat message, even when this
+  // session doesn't know the request (it restarted, or another one asked).
+  const permMatch = ctx.chat?.type === 'private' ? PERMISSION_REPLY_RE.exec(text) : null
+  if (permMatch) {
+    const request_id = permMatch[2]!.toLowerCase()
+    const behavior: Behavior = permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny'
+    const say = (reply: string) => bot.api.sendMessage(chat_id, reply, {
+      ...(msgId != null ? { reply_parameters: { message_id: msgId } } : {}),
+      ...(messageThreadId != null ? { message_thread_id: messageThreadId } : {}),
+    }).catch(() => {})
+    const decision = permissions.decide(request_id, responderOf(ctx), () => sendDecision(request_id, behavior))
+    if (typeof decision === 'string') {
+      const hint = decision === 'unauthorized' || decision === 'unknown' ? ' If this was an ordinary message, send it in other words.' : ''
+      await say(REFUSAL_TEXT[decision] + hint)
+      return
+    }
+    routedDelivery(decision)
+    try {
+      await decision
+    } catch (err) {
       process.stderr.write(`telegram channel: permission reply notification failed: ${err}\n`)
-    })
+      // A routed reply is retried from its inbox.
+      if (!routedScope.getStore()) await say("Couldn't reach the session; try again.")
+      return
+    }
     if (msgId != null) {
-      const emoji = permMatch[1]!.toLowerCase().startsWith('y') ? '✅' : '❌'
+      // ✅ and ❌ aren't among the reactions Telegram accepts.
       void bot.api.setMessageReaction(chat_id, msgId, [
-        { type: 'emoji', emoji: emoji as ReactionTypeEmoji['emoji'] },
+        { type: 'emoji', emoji: behavior === 'allow' ? '👍' : '👎' },
       ]).catch(() => {})
     }
     return
@@ -2683,6 +2705,7 @@ if (!isPollingLeader) {
     void setupSessionTopics(hasTopicsEnabled(bot.botInfo))
   }).catch(err => {
     process.stderr.write(`telegram channel: follower getMe failed: ${err}\n`)
+    if (isTokenRejected(err)) shutdown()
   })
 }
 
@@ -2726,6 +2749,8 @@ if (isPollingLeader) void (async () => {
 
       if (!is409 && !isTransient) {
         process.stderr.write(`telegram channel: polling failed (permanent): ${err}\n`)
+        // Without a valid token nothing works: close, so /mcp shows it.
+        if (isTokenRejected(err)) shutdown()
         return
       }
       if (is409 && attempt >= 8) {

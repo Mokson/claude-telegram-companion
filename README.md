@@ -37,7 +37,21 @@ If `telegram@claude-plugins-official` is enabled, disable it in `/config`. Two T
 
 The setup is complete when you send the bot a message and Claude replies.
 
-The server starts only in a session that loads the plugin with `--channels` or `--dangerously-load-development-channels`. Other sessions, such as `claude -p`, IDE, and app sessions, start no server. To start it in every session, set `TELEGRAM_CHANNEL_ONLY=0`. Sessions outside the channel then get the outbound tools only.
+The server starts only in a session that loads the plugin with `--channels` or `--dangerously-load-development-channels`. In other sessions, such as `claude -p`, IDE, and app sessions, the bot is off: `/mcp` lists the server as connected, with no tools. To start it in every session, set `TELEGRAM_CHANNEL_ONLY=0`. Sessions outside the channel then get the outbound tools only.
+
+### If the server doesn't start
+
+Open `/mcp` and select the server:
+
+| `/mcp` shows | Meaning |
+| --- | --- |
+| Connected, no tools | The bot is off in this session. Start Claude Code with the command in step 3. |
+| `no bot token` | Do step 2, then select **Reconnect**. |
+| `Telegram rejected the bot token` | Get the current token from @BotFather, do step 2 again, then select **Reconnect**. |
+| `dependency install failed` | Run `bun install` in the folder that the message names, then select **Reconnect**. |
+| `ENOENT` or `Executable not found` for `bun` | [Bun](https://bun.sh) isn't installed, or isn't on the `PATH` of Claude Code. |
+| `Connection closed` | The server crashed, or Telegram rejected the token later than 3 seconds after the start. Run `claude --debug` with the same flags and read the log in `~/.claude/debug/`. |
+| `Skipping connection (recent failure cached …)` | An earlier start failed, and Claude Code waits 15 minutes. Fix the cause, then select **Reconnect**. |
 
 ## Features
 

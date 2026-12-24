@@ -1,5 +1,24 @@
 # Changelog
 
+## v3.6.0
+
+### Changed
+
+- **Permission requests**: one rule now decides who gets a request, can open **See more**, and can answer it by button or text. `permissionApprovers` limits all of these to the listed users, who must also be paired. Without the list, every paired user can answer, as before. An ID in the list that isn't paired has no effect.
+- A request takes one answer. A second answer, one after 24 hours, or one after its session restarted, gets a short explanation. Requests are answered in private chats only, and none are sent with the `disabled` policy.
+- `yes <id>` and `no <id>` now get a 👍 or 👎 reaction. A message of that form that names no open request, such as "no sorry", gets a reply that says so.
+- **See more** shows the ID for a text answer.
+- A terminal command such as `/cost` stops if Claude asks for a permission while it runs.
+- **Sessions without the channel**: the server now connects with no tools there, in place of failing. Claude Code skips a plugin's server for 15 minutes after a failed start, so one such session could keep the bot from starting in the next one.
+
+### Fixed
+
+- `/mcp` shows why the server didn't start: a missing or rejected bot token, or a failed dependency install. The README lists each message and what to do.
+
+### Dependencies
+
+- `zod` 4.6.7, `hono` 4.13.26 and `cross-spawn` 7.1.2.
+
 ## v3.5.5
 
 ### Fixed

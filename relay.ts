@@ -149,6 +149,36 @@ export type RelayResult =
   | { status: 'done'; output?: string }
   | { status: 'timeout' }
 
+export class PermissionDialogError extends Error {}
+
+// Whether a permission dialog is what the terminal shows now: the options
+// "1. Yes" and "2. …" in place of the input prompt. Under an open panel such
+// as /cost, what is above its top edge is old transcript.
+export function permissionDialog(screen: string): boolean {
+  const all = lines(screen)
+  const rows = all.slice(all.findLastIndex(r => DIALOG_TOP_RE.test(r)) + 1)
+  if (promptIndex(rows) >= 0) return false
+  const option = (row: string | undefined, text: RegExp) => text.test((row ?? '').replace(/^[\s│❯]+/, ''))
+  return rows.slice(-16).some((r, i, shown) => option(r, /^1\.\s+Yes\b/) && option(shown[i + 1], /^2\.\s/))
+}
+
+// A permission dialog can open at any point of a relay. Enter would approve it
+// and Escape deny it, and a capture would show it to whoever sent the command,
+// so from then on nothing is typed or read. `requested` reports a request the
+// server heard of since the relay began; the screen covers the moment before.
+export function guardIO(io: RelayIO, requested: () => boolean): RelayIO {
+  const checked = (screen: string) => {
+    if (requested() || permissionDialog(screen)) throw new PermissionDialogError('a permission dialog opened')
+    return screen
+  }
+  return {
+    ...io,
+    sendText: text => { checked(io.capture(false)); io.sendText(text) },
+    sendKeys: (...keys) => { checked(io.capture(false)); io.sendKeys(...keys) },
+    capture: scrollback => checked(io.capture(scrollback)),
+  }
+}
+
 // Type the command into the pane and wait for its result. `onStarted` fires
 // once the keys are in, so a long /compact can be acknowledged right away.
 export async function runRelay(
