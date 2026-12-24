@@ -73,6 +73,24 @@ In groups with `requireMention: true`, any of the following triggers the bot:
 /claude-telegram-companion:access set mentionPatterns '["^hey claude\\b", "\\bassistant\\b"]'
 ```
 
+## Permission requests
+
+When Claude needs permission to use a tool, the bot sends the request to your private chat. You answer with the buttons, or with `yes <id>` or `no <id>` (**See more** shows the ID).
+
+By default, every paired user can see and answer requests. To limit this to some of them, list their IDs in `permissionApprovers`:
+
+```
+/claude-telegram-companion:access set permissionApprovers '["412587349"]'
+```
+
+- The list only narrows the paired users. An ID that isn't in `allowFrom` gets no requests and can't answer them.
+- The same rule covers the notice, **See more**, the buttons and text answers. It is checked again at each answer, so removing someone takes effect at once (with `TELEGRAM_ACCESS_MODE=static`, after a restart).
+- Requests are sent and answered in private chats only, never in groups or channels. With the `disabled` policy, none are sent.
+- The first answer counts. A request closes after 24 hours, or when its session restarts; answer it in the terminal after that.
+- With several sessions and no session topics, only the session that receives messages can be answered from Telegram. Answer the others in their terminals.
+- While a request is open, only people who can answer it get terminal output in a "session looks stuck" notice.
+- The rule covers the request itself. Progress messages still show each tool call, with its command, to whoever started the turn, and **Stop** still cancels a turn that is waiting for an answer.
+
 ## Delivery
 
 Configure outbound behavior with `/claude-telegram-companion:access set <key> <value>`.
@@ -104,7 +122,7 @@ Configure outbound behavior with `/claude-telegram-companion:access set <key> <v
 | `/claude-telegram-companion:access policy allowlist` | Set `dmPolicy`. Values: `pairing`, `allowlist`, `disabled`. |
 | `/claude-telegram-companion:access group add -1001654782309` | Enable a group. Flags: `--no-mention` (also requires disabling privacy mode), `--allow id1,id2`. |
 | `/claude-telegram-companion:access group rm -1001654782309` | Disable a group. |
-| `/claude-telegram-companion:access set ackReaction 👀` | Set a config key: `ackReaction`, `replyToMode`, `textChunkLimit`, `chunkMode`, `mentionPatterns`. |
+| `/claude-telegram-companion:access set ackReaction 👀` | Set a config key: `ackReaction`, `replyToMode`, `textChunkLimit`, `chunkMode`, `mentionPatterns`, `permissionApprovers`. |
 
 ## Config file
 
@@ -128,6 +146,9 @@ Configure outbound behavior with `/claude-telegram-companion:access set <key> <v
       "allowFrom": []
     }
   },
+
+  // Paired users who may see and answer permission requests. Empty = all of them.
+  "permissionApprovers": [],
 
   // Case-insensitive regexes that count as a mention.
   "mentionPatterns": ["^hey claude\\b"],

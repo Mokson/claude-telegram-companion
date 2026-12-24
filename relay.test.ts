@@ -1,5 +1,5 @@
 import { test, expect, describe } from 'bun:test'
-import { parseRelayCommand, paneState, extractOutput, runRelay, type RelayIO } from './relay.ts'
+import { parseRelayCommand, paneState, extractOutput, runRelay, guardIO, permissionDialog, PermissionDialogError, type RelayIO } from './relay.ts'
 
 const BORDER = '─'.repeat(80)
 const STATUS = ['  personal | ⎇ main | Opus 5.5 [med] | c:? | s:11%[4h6m] w:15%[6d]', '  ⏵⏵ auto mode on (shift+tab to cycle)']
@@ -212,4 +212,39 @@ describe('runRelay', () => {
     const { io } = fakeIO([EFFORT_SCREEN, BUSY_SCREEN])
     expect(await runRelay({ command: '/compact', mode: 'compact' }, io, undefined, 9000)).toEqual({ status: 'timeout' })
   })
+})
+
+// Enter on a permission dialog approves it, so a dialog that opens while a
+// command is being typed must stop the relay.
+test('a quoted dialog option above a ready prompt is not a dialog', async () => {
+  const screen = `❯ 1. Yes, that works\n  2. No\n${EFFORT_SCREEN}`
+  const sent: string[] = []
+  const io = guardIO({ sendText: t => { sent.push(t) }, sendKeys: () => {}, capture: () => screen, sleep: async () => {} }, () => false)
+  await runRelay({ command: '/clear', mode: 'clear' }, io)
+  expect(sent).toEqual(['/clear'])
+})
+
+test('dialog options above an open panel are old transcript', () => {
+  const options = '❯ 1. Yes\n  2. No\n'
+  expect(permissionDialog(options + COST_SCREEN)).toBe(false)
+  expect(permissionDialog(`${COST_SCREEN}\n${options}`)).toBe(true)
+  // An input prompt above the panel is old transcript too.
+  expect(permissionDialog(`${prompt().join('\n')}\n${COST_SCREEN}\n${options}`)).toBe(true)
+})
+
+test('a permission request during a relay stops all typing and reading', async () => {
+  const DIALOG = 'Bash command\n  secret-command\nDo you want to proceed?\n❯ 1. Yes\n  2. No'
+  const cost = parseRelayCommand('/cost', 'bot')!
+  for (const by of ['screen', 'request'] as const) {
+    const sent: string[] = []
+    let open = false
+    const io = guardIO({
+      sendText: t => { sent.push(t); open = true },
+      sendKeys: (...k) => { sent.push(...k) },
+      capture: () => (open && by === 'screen' ? DIALOG : EFFORT_SCREEN),
+      sleep: async () => {},
+    }, () => open && by === 'request')
+    await expect(runRelay(cost, io)).rejects.toThrow(PermissionDialogError)
+    expect(sent).toEqual(['/cost'])
+  }
 })

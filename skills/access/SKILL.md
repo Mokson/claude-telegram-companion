@@ -129,8 +129,9 @@ Validate types:
 - `textChunkLimit`: number
 - `chunkMode`: `length` | `newline`
 - `mentionPatterns`: JSON array of regex strings
-- `permissionApprovers`: JSON array of sender IDs who receive tool-permission
-  prompts; empty or absent falls back to `allowFrom`
+- `permissionApprovers`: JSON array of sender IDs who may see and answer
+  tool-permission prompts. Each must also be in `allowFrom`; an ID that isn't
+  has no effect, so say so. Empty or absent: everyone in `allowFrom`
 
 Read, set the key, write, confirm.
 
